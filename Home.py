@@ -1,7 +1,8 @@
 from datetime import datetime
+import json
+import urllib.parse
 from zoneinfo import ZoneInfo
 import gspread
-from google.oauth2.service_account import Credentials
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -13,27 +14,18 @@ st.set_page_config(
     layout="wide",
 )
 
-# =====================================================================
-# IDENTITAS TOKO (SILAKAN SESUAIKAN NAMA, ALAMAT & NO WA TOKO ISTRI)
-# =====================================================================
-NAMA_TOKO = "Oskaria f&b"
-ALAMAT_TOKO = "Jl. Poros Pare - Tanrutedong Sidrap"
-KONTAK_TOKO = "WA: 0851-7545-8884"
-# =====================================================================
+NAMA_TOKO = "TOKO BUAH, PUDING & KUE"
+ALAMAT_TOKO = "Jl. Poros Rappang - Sidrap"
+KONTAK_TOKO = "WA: 0812-3456-7890"
 
 st.title(f"🍓 {NAMA_TOKO}")
 
 try:
-  client = gspread.service_account_from_dict(dict(st.secrets["gcp_service_account"]))
+  client = gspread.service_account_from_dict(
+      dict(st.secrets["gcp_service_account"])
+  )
   spreadsheet = client.open("Rekap_Pesanan_Toko")
   sheet = spreadsheet.sheet1
-except Exception as e:
-  st.error(
-      "Gagal terhubung ke Google Sheets. Pastikan Secrets & nama file sudah"
-      f" benar. Detail: {e}"
-  )
-  st.stop()
-
 except Exception as e:
   st.error(
       "Gagal terhubung ke Google Sheets. Pastikan Secrets & nama file sudah"
@@ -87,11 +79,9 @@ if not df_modal.empty and "Nominal" in df_modal.columns:
   df_modal["Nominal"] = pd.to_numeric(
       df_modal["Nominal"], errors="coerce"
   ).fillna(0)
-
-
 def tampilkan_struk_thermal_58mm(info_struk):
-  """Menampilkan pratinjau struk pas 58mm (C-Print CP-58B) + tombol cetak langsung."""
   baris_item_html = ""
+  teks_wa_items = ""
   for it in info_struk["items"]:
     baris_item_html += f"""
         <div style="margin-bottom: 4px;">
@@ -102,6 +92,42 @@ def tampilkan_struk_thermal_58mm(info_struk):
             </div>
         </div>
         """
+    teks_wa_items += (
+        f"- {it['nama']} ({it['qty']} x Rp {it['harga']:,.0f}) = Rp"
+        f" {it['subtotal']:,.0f}\n"
+    )
+
+  pesan_wa = (
+      f"*{NAMA_TOKO}*\n{ALAMAT_TOKO}\n------------------------\n"
+      f"Waktu : {info_struk['waktu']}\nPembeli: {info_struk['pembeli']}\n"
+      f"Bayar : {info_struk['metode']} ({info_struk['status']})\n"
+      f"------------------------\n{teks_wa_items}------------------------\n"
+      f"*TOTAL : Rp {info_struk['total']:,.0f}*\n"
+      f"Diterima: Rp {info_struk['tunai']:,.0f}\n"
+      f"Kembali : Rp {info_struk['kembali']:,.0f}\n"
+      f"------------------------\nTerima kasih atas kunjungan Anda!"
+  )
+  link_wa = f"https://wa.me{urllib.parse.quote(pesan_wa)}"
+
+  data_json = json.dumps({
+      "toko": NAMA_TOKO,
+      "alamat": ALAMAT_TOKO,
+      "kontak": KONTAK_TOKO,
+      "waktu": info_struk["waktu"],
+      "pembeli": info_struk["pembeli"],
+      "metode": f"{info_struk['metode']} ({info_struk['status']})",
+      "items": [
+          {
+              "nama": x["nama"],
+              "detail": f"{x['qty']} x Rp {x['harga']:,.0f}",
+              "sub": f"Rp {x['subtotal']:,.0f}",
+          }
+          for x in info_struk["items"]
+      ],
+      "total": f"Rp {info_struk['total']:,.0f}",
+      "tunai": f"Rp {info_struk['tunai']:,.0f}",
+      "kembali": f"Rp {info_struk['kembali']:,.0f}",
+  })
 
   html_struk = f"""
     <!DOCTYPE html>
@@ -114,29 +140,23 @@ def tampilkan_struk_thermal_58mm(info_struk):
             .no-print {{ display: none !important; }}
         }}
         body {{
-            font-family: 'Courier New', monospace;
-            font-size: 11px;
-            width: 48mm;
-            margin: 0 auto;
-            color: #000;
-            background: #fff;
+            font-family: 'Courier New', monospace; font-size: 11px;
+            width: 48mm; margin: 0 auto; color: #000; background: #fff;
         }}
         .center {{ text-align: center; }}
         .bold {{ font-weight: bold; }}
         .line {{ border-top: 1px dashed #000; margin: 5px 0; }}
         .row {{ display: flex; justify-content: space-between; margin: 2px 0; }}
-        .btn-print {{
-            width: 100%;
-            padding: 10px;
-            margin-top: 10px;
-            background: #1E3A8A;
-            color: #fff;
-            border: none;
-            border-radius: 6px;
-            font-size: 13px;
-            font-weight: bold;
-            cursor: pointer;
+        .btn {{
+            width: 100%; padding: 10px; margin-top: 8px; color: #fff;
+            border: none; border-radius: 6px; font-size: 12px; font-weight: bold;
+            cursor: pointer; display: block; text-align: center;
+            text-decoration: none; box-sizing: border-box;
         }}
+        .btn-bt {{ background: #1E3A8A; }}
+        .btn-wa {{ background: #15803D; }}
+        .btn-usb {{ background: #475569; }}
+        #bt-status {{ font-size: 10px; text-align: center; margin-top: 5px; color: #1E3A8A; }}
     </style>
     </head>
     <body>
@@ -150,25 +170,91 @@ def tampilkan_struk_thermal_58mm(info_struk):
         <div class="line"></div>
         {baris_item_html}
         <div class="line"></div>
-        <div class="row bold" style="font-size: 12px;">
-            <span>TOTAL</span>
-            <span>Rp {info_struk['total']:,.0f}</span>
-        </div>
-        <div class="row">
-            <span>Diterima</span>
-            <span>Rp {info_struk['tunai']:,.0f}</span>
-        </div>
-        <div class="row bold">
-            <span>Kembali</span>
-            <span>Rp {info_struk['kembali']:,.0f}</span>
-        </div>
+        <div class="row bold" style="font-size: 12px;"><span>TOTAL</span><span>Rp {info_struk['total']:,.0f}</span></div>
+        <div class="row"><span>Diterima</span><span>Rp {info_struk['tunai']:,.0f}</span></div>
+        <div class="row bold"><span>Kembali</span><span>Rp {info_struk['kembali']:,.0f}</span></div>
         <div class="line"></div>
         <div class="center" style="font-size: 10px; margin-top: 6px;">Terima Kasih Atas Kunjungan Anda!</div>
-        <button class="btn-print no-print" onclick="window.print()">🖨️ Cetak Struk (CP-58B)</button>
+        <div class="no-print">
+            <button class="btn btn-bt" onclick="cetakBluetooth()">🔵 Cetak Bluetooth (CP-58B)</button>
+            <div id="bt-status"></div>
+            <a class="btn btn-wa" href="{link_wa}" target="_blank">📲 Kirim Struk ke WhatsApp</a>
+            <button class="btn btn-usb" onclick="window.print()">🖨️ Print Laptop / USB</button>
+        </div>
+        <script>
+        const STRUK = {data_json};
+        function rataKiriKanan(kiri, kanan, lebar = 32) {{
+            let spasi = lebar - kiri.length - kanan.length;
+            if (spasi < 1) spasi = 1;
+            return kiri + " ".repeat(spasi) + kanan + "\\n";
+        }}
+        async function cetakBluetooth() {{
+            const statusEl = document.getElementById("bt-status");
+            if (!navigator.bluetooth) {{
+                statusEl.innerText = "Gunakan Google Chrome di HP Android untuk cetak Bluetooth.";
+                return;
+            }}
+            try {{
+                statusEl.innerText = "Mencari printer Bluetooth...";
+                const device = await navigator.bluetooth.requestDevice({{
+                    acceptAllDevices: true,
+                    optionalServices: [
+                        "000018f0-0000-1000-8000-00805f9b34fb",
+                        "e7810a71-73ae-499d-8c15-faa9aef0c3f2",
+                        "49535343-fe7d-4ae5-8fa9-9fafd205e455"
+                    ]
+                }});
+                statusEl.innerText = "Menyambungkan ke " + (device.name || "Printer") + "...";
+                const server = await device.gatt.connect();
+                const services = await server.getPrimaryServices();
+                let charCetak = null;
+                for (const svc of services) {{
+                    const chars = await svc.getCharacteristics();
+                    for (const ch of chars) {{
+                        if (ch.properties.write || ch.properties.writeWithoutResponse) {{
+                            charCetak = ch;
+                            break;
+                        }}
+                    }}
+                    if (charCetak) break;
+                }}
+                if (!charCetak) {{
+                    statusEl.innerText = "Karakteristik cetak tidak ditemukan.";
+                    return;
+                }}
+                const ESC = "\\x1B";
+                let teks = ESC + "@";
+                teks += ESC + "a\\x01" + ESC + "E\\x01" + STRUK.toko + "\\n" + ESC + "E\\x00";
+                teks += STRUK.alamat + "\\n" + STRUK.kontak + "\\n--------------------------------\\n";
+                teks += ESC + "a\\x00Waktu  : " + STRUK.waktu + "\\nPembeli: " + STRUK.pembeli + "\\nBayar  : " + STRUK.metode + "\\n--------------------------------\\n";
+                for (const it of STRUK.items) {{
+                    teks += it.nama + "\\n" + rataKiriKanan("  " + it.detail, it.sub);
+                }}
+                teks += "--------------------------------\\n";
+                teks += ESC + "E\\x01" + rataKiriKanan("TOTAL", STRUK.total) + ESC + "E\\x00";
+                teks += rataKiriKanan("Diterima", STRUK.tunai);
+                teks += ESC + "E\\x01" + rataKiriKanan("Kembali", STRUK.kembali) + ESC + "E\\x00";
+                teks += "--------------------------------\\n" + ESC + "a\\x01Terima Kasih Atas Kunjungan Anda!\\n\\n\\n";
+                const dataBytes = new TextEncoder().encode(teks);
+                for (let i = 0; i < dataBytes.length; i += 100) {{
+                    const slice = dataBytes.slice(i, i + 100);
+                    if (charCetak.properties.writeWithoutResponse) {{
+                        await charCetak.writeValueWithoutResponse(slice);
+                    }} else {{
+                        await charCetak.writeValue(slice);
+                    }}
+                    await new Promise(r => setTimeout(r, 30));
+                }}
+                statusEl.innerText = "✅ Struk berhasil dicetak!";
+            }} catch (err) {{
+                statusEl.innerText = "Info: " + err.message;
+            }}
+        }}
+        </script>
     </body>
     </html>
     """
-  tinggi_box = 290 + (len(info_struk["items"]) * 32)
+  tinggi_box = 385 + (len(info_struk["items"]) * 32)
   components.html(html_struk, height=tinggi_box)
 if "keranjang_kasir" not in st.session_state:
   st.session_state.keranjang_kasir = []
