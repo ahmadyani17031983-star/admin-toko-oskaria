@@ -1,5 +1,6 @@
 streamlit
 pandas
-pillow
+plotly
 gspread
 google-auth
+tzdata
