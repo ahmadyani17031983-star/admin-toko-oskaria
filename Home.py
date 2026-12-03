@@ -14,9 +14,9 @@ st.set_page_config(
     layout="wide",
 )
 
-NAMA_TOKO = "TOKO BUAH, PUDING & KUE"
-ALAMAT_TOKO = "Jl. Poros Rappang - Sidrap"
-KONTAK_TOKO = "WA: 0812-3456-7890"
+NAMA_TOKO = "Oskaria f&b"
+ALAMAT_TOKO = "Jl. Poros Pare - Tanrutedong Sidrap"
+KONTAK_TOKO = "WA: 0851-7545-8884"
 
 st.title(f"🍓 {NAMA_TOKO}")
 
