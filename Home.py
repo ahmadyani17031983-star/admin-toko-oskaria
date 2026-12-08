@@ -210,7 +210,6 @@ def tampilkan_struk_thermal_58mm(info_struk):
             text-decoration: none; box-sizing: border-box;
         }}
         .btn-bt {{ background: #1E3A8A; }}
-        .btn-wa {{ background: #15803D; }}
         .btn-usb {{ background: #475569; }}
         #bt-status {{ font-size: 10px; text-align: center; margin-top: 5px; color: #1E3A8A; }}
     </style>
@@ -235,7 +234,6 @@ def tampilkan_struk_thermal_58mm(info_struk):
         <div class="no-print">
             <button class="btn btn-bt" onclick="cetakBluetooth()">🔵 Cetak Bluetooth (CP-58B)</button>
             <div id="bt-status"></div>
-            <a class="btn btn-wa" href="{link_wa}" target="_blank">📲 Kirim Struk ke WhatsApp</a>
             <button class="btn btn-usb" onclick="window.print()">🖨️ Print Laptop / USB</button>
         </div>
         <script>
@@ -315,8 +313,14 @@ def tampilkan_struk_thermal_58mm(info_struk):
     </body>
     </html>
     """
-  tinggi_box = 415 + (len(info_struk["items"]) * 32)
+  tinggi_box = 370 + (len(info_struk["items"]) * 32)
   components.html(html_struk, height=tinggi_box)
+  st.link_button(
+      "📲 Kirim Struk ke WhatsApp",
+      link_wa,
+      type="primary",
+      use_container_width=True,
+  )
 if "keranjang_kasir" not in st.session_state:
   st.session_state.keranjang_kasir = []
 if "struk_terakhir" not in st.session_state:
