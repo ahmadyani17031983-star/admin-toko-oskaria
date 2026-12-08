@@ -1,4 +1,5 @@
 from datetime import datetime
+import io
 import json
 import re
 import urllib.parse
@@ -77,9 +78,13 @@ ws_modal, df_modal = muat_atau_buat_sheet(
     ["Waktu", "Keterangan", "Kategori", "Nominal"],
 )
 if not df_modal.empty and "Nominal" in df_modal.columns:
-  df_modal["Nominal"] = pd.to_numeric(
-      df_modal["Nominal"], errors="coerce"
-  ).fillna(0)
+  df_modal["Nominal"] = (
+      df_modal["Nominal"]
+      .astype(str)
+      .str.replace(r"[^\d]", "", regex=True)
+      .replace("", "0")
+      .astype(float)
+  )
 
 
 def kurangi_stok_dari_teks(teks_pesanan, df_kat, ws_kat):
@@ -333,14 +338,20 @@ if "struk_terakhir" not in st.session_state:
 records = sheet.get_all_records()
 df = pd.DataFrame(records) if records else pd.DataFrame()
 if not df.empty and "Harga" in df.columns:
-  df["Harga"] = pd.to_numeric(df["Harga"], errors="coerce").fillna(0)
+  df["Harga"] = (
+      df["Harga"]
+      .astype(str)
+      .str.replace(r"[^\d]", "", regex=True)
+      .replace("", "0")
+      .astype(float)
+  )
   df["Baris_Sheet"] = df.index + 2
 
 tab_pos, tab_wa, tab_katalog, tab_statistik = st.tabs((
     "⚡ 1. Kasir & Struk 58mm",
-    "📝 2. Order WA, Riwayat & Cetak Ulang",
+    "📝 2. Order WA, Riwayat & Hapus",
     "📦 3. Katalog, Stok & Modal",
-    "📊 4. Statistik & Laba",
+    "📊 4. Statistik, Laba & Export",
 ))
 
 # =====================================================================
@@ -534,7 +545,7 @@ with tab_pos:
           " disimpan."
       )
 # =====================================================================
-# TAB 2: ORDER WA, UPDATE STATUS & CETAK STRUK ULANG
+# TAB 2: ORDER WA, UPDATE STATUS, HAPUS SALAH INPUT & CETAK STRUK ULANG
 # =====================================================================
 with tab_wa:
   col1, col2 = st.columns((1, 1.3))
@@ -625,7 +636,7 @@ with tab_wa:
 
     if not df.empty and "Status" in df.columns:
       st.markdown("---")
-      st.subheader("🔄 Update Status Pembayaran")
+      st.subheader("🔄 Update Status / Hapus Salah Input")
       df["Label_Pilih"] = (
           "Baris "
           + df["Baris_Sheet"].astype(str)
@@ -637,19 +648,51 @@ with tab_wa:
           + df["Status"].astype(str)
           + "]"
       )
+      df_terbaru = df.iloc[::-1]
       pilihan_baris = st.selectbox(
-          "Pilih Pesanan:", df["Label_Pilih"].tolist(), key="sel_upd_status"
+          "Pilih Transaksi:",
+          df_terbaru["Label_Pilih"].tolist(),
+          key="sel_upd_status",
       )
-      status_baru = st.selectbox(
-          "Ubah Status Menjadi:", ("Lunas", "DP", "Belum Bayar"), key="upd_st"
-      )
-      if st.button("✅ Perbarui Status Bayar", use_container_width=True):
-        row_terpilih = df[df["Label_Pilih"] == pilihan_baris].iloc[0]
-        no_baris = int(row_terpilih["Baris_Sheet"])
-        kolom_status_idx = list(df.columns).index("Status") + 1
-        sheet.update_cell(no_baris, kolom_status_idx, status_baru)
-        st.success(f"Status {row_terpilih['Pemesan']} diubah ke {status_baru}!")
-        st.rerun()
+      row_terpilih = df_terbaru[df_terbaru["Label_Pilih"] == pilihan_baris].iloc[
+          0
+      ]
+      no_baris = int(row_terpilih["Baris_Sheet"])
+
+      sub_upd, sub_del = st.tabs(["✅ Ubah Status Bayar", "🗑️ Hapus Transaksi"])
+      with sub_upd:
+        status_baru = st.selectbox(
+            "Ubah Status Menjadi:",
+            ("Lunas", "DP", "Belum Bayar"),
+            key="upd_st",
+        )
+        if st.button("✅ Simpan Perubahan Status", use_container_width=True):
+          kolom_status_idx = list(df.columns).index("Status") + 1
+          sheet.update_cell(no_baris, kolom_status_idx, status_baru)
+          st.success(
+              f"Status {row_terpilih['Pemesan']} diubah ke {status_baru}!"
+          )
+          st.rerun()
+
+      with sub_del:
+        st.warning(
+            f"Yakin ingin menghapus transaksi **{row_terpilih['Pemesan']}**"
+            f" ({row_terpilih['Pesanan']}) senilai **Rp"
+            f" {float(row_terpilih['Harga']):,.0f}**?"
+        )
+        konfirmasi_hapus = st.checkbox(
+            "Ya, saya yakin transaksi ini salah input dan ingin dihapus",
+            key="chk_del_trx",
+        )
+        if st.button(
+            "🗑️ Hapus Permanen dari Google Sheets",
+            type="primary",
+            use_container_width=True,
+            disabled=not konfirmasi_hapus,
+        ):
+          sheet.delete_rows(no_baris)
+          st.success("Transaksi berhasil dihapus!")
+          st.rerun()
   with col2:
     st.subheader("📋 Riwayat Semua Transaksi")
     if not df.empty:
@@ -742,14 +785,16 @@ with tab_wa:
     else:
       st.info("Belum ada data pesanan.")
 # =====================================================================
-# TAB 3: KELOLA KATALOG PRODUK (TAMBAH, EDIT, HAPUS) & BELANJA MODAL
+# TAB 3: KELOLA KATALOG (TAMBAH, EDIT, HAPUS, RESET STOK) & BELANJA MODAL
 # =====================================================================
 with tab_katalog:
   ck1, ck2 = st.columns(2)
 
   with ck1:
     st.subheader("📦 Katalog Produk & Stok Harian")
-    sub_tambah, sub_edit = st.tabs(["➕ Tambah Produk", "✏️ Edit / Hapus Produk"])
+    sub_tambah, sub_edit, sub_reset = st.tabs(
+        ["➕ Tambah Produk", "✏️ Edit / Hapus Produk", "🔄 Reset Stok Harian"]
+    )
 
     with sub_tambah:
       with st.form("form_tambah_produk", clear_on_submit=True):
@@ -822,6 +867,38 @@ with tab_katalog:
       else:
         st.info("Katalog masih kosong.")
 
+    with sub_reset:
+      if not df_katalog.empty:
+        st.caption(
+            "Gunakan tombol ini setiap pagi sebelum toko buka untuk mengatur"
+            " ulang stok seluruh produk sekaligus."
+        )
+        stok_massal = st.number_input(
+            "Setel Semua Produk ke Jumlah Stok (pcs):",
+            min_value=0,
+            value=10,
+            step=1,
+        )
+        if st.button(
+            "🔄 Reset Semua Stok Produk Sekarang",
+            type="primary",
+            use_container_width=True,
+        ):
+          jumlah_baris = len(df_katalog)
+          nilai_baru = [[int(stok_massal)] for _ in range(jumlah_baris)]
+          ws_katalog.update(
+              f"C2:C{jumlah_baris + 1}",
+              nilai_baru,
+              value_input_option="USER_ENTERED",
+          )
+          st.success(
+              f"✅ Berhasil! Stok seluruh ({jumlah_baris}) produk diatur ulang"
+              f" menjadi {stok_massal} pcs."
+          )
+          st.rerun()
+      else:
+        st.info("Katalog masih kosong.")
+
     if not df_katalog.empty:
       st.markdown("**📋 Daftar Produk Aktif**")
       st.dataframe(
@@ -860,7 +937,7 @@ with tab_katalog:
     if not df_modal.empty:
       st.dataframe(df_modal.iloc[::-1], use_container_width=True, hide_index=True)
 # =====================================================================
-# TAB 4: STATISTIK & KEUNTUNGAN BERSIH
+# TAB 4: STATISTIK, KEUNTUNGAN BERSIH & DOWNLOAD LAPORAN EXCEL
 # =====================================================================
 with tab_statistik:
   st.subheader("📊 Statistik Penjualan & Laba Bersih")
@@ -889,6 +966,7 @@ with tab_statistik:
     piutang_dp = float(df_stat[df_stat["Status"] != "Lunas"]["Harga"].sum())
 
     total_modal = 0.0
+    df_mod_stat = pd.DataFrame()
     if not df_modal.empty and mulai_tgl and sampai_tgl:
       df_mod_stat = df_modal.copy()
       df_mod_stat["Tanggal"] = pd.to_datetime(
@@ -914,6 +992,54 @@ with tab_statistik:
           f"⏳ Masih ada tagihan DP / Belum Bayar sebesar **Rp {piutang_dp:,.0f}**."
       )
 
+    # Tombol Download Laporan Excel (.xlsx) atau CSV
+    df_export_jual = df_stat.drop(
+        columns=["Baris_Sheet", "Label_Pilih", "Tanggal"], errors="ignore"
+    )
+    df_export_modal = (
+        df_mod_stat.drop(columns=["Tanggal"], errors="ignore")
+        if not df_mod_stat.empty
+        else pd.DataFrame(columns=["Waktu", "Keterangan", "Kategori", "Nominal"])
+    )
+    df_ringkasan = pd.DataFrame([{
+        "Toko": NAMA_TOKO,
+        "Periode": f"{mulai_tgl} s.d. {sampai_tgl}",
+        "Total_Order": len(df_stat),
+        "Total_Omzet_Rp": total_omzet,
+        "Kas_Masuk_Lunas_Rp": omzet_lunas,
+        "Piutang_DP_Rp": piutang_dp,
+        "Belanja_Modal_Rp": total_modal,
+        "Keuntungan_Bersih_Rp": laba_bersih,
+    }])
+
+    nama_file_dl = f"Laporan_{NAMA_TOKO.replace(' ', '_')}_{mulai_tgl}_sd_{sampai_tgl}"
+    try:
+      buffer_excel = io.BytesIO()
+      with pd.ExcelWriter(buffer_excel, engine="openpyxl") as writer:
+        df_ringkasan.to_excel(
+            writer, index=False, sheet_name="Ringkasan_Laba"
+        )
+        df_export_jual.to_excel(
+            writer, index=False, sheet_name="Riwayat_Penjualan"
+        )
+        df_export_modal.to_excel(
+            writer, index=False, sheet_name="Belanja_Modal"
+        )
+      st.download_button(
+          label="📥 Download Laporan Lengkap (.xlsx)",
+          data=buffer_excel.getvalue(),
+          file_name=f"{nama_file_dl}.xlsx",
+          mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      )
+    except Exception:
+      csv_data = df_export_jual.to_csv(index=False).encode("utf-8")
+      st.download_button(
+          label="📥 Download Laporan Penjualan (.csv)",
+          data=csv_data,
+          file_name=f"{nama_file_dl}.csv",
+          mime="text/csv",
+      )
+
     st.markdown("---")
     g1, g2 = st.columns(2)
     with g1:
@@ -936,12 +1062,62 @@ with tab_statistik:
       st.plotly_chart(fig_harian, use_container_width=True)
 
     with g2:
-      st.markdown("**🏆 Produk / Pesanan Paling Laris**")
-      df_produk = (
-          df_stat[df_stat["Pesanan"].astype(str).str.strip() != ""]
-          .groupby("Pesanan", as_index=False)
-          .agg(Jumlah_Order=("Harga", "count"), Total_Nilai=("Harga", "sum"))
-          .sort_values("Total_Nilai", ascending=False)
-          .head(10)
+      st.markdown("**🏆 Produk Paling Laris**")
+      baris_terlaris = []
+      harga_katalog_map = (
+          dict(
+              zip(
+                  df_katalog["Nama_Produk"].astype(str).str.strip().str.lower(),
+                  df_katalog["Harga_Satuan"],
+              )
+          )
+          if not df_katalog.empty
+          else {}
       )
-      st.dataframe(df_produk, use_container_width=True, hide_index=True)
+
+      for _, r in df_stat.iterrows():
+        teks_p = str(r.get("Pesanan", "")).strip()
+        if not teks_p:
+          continue
+        teks_p = re.sub(r"\[Diskon.*?\]", "", teks_p).strip()
+        harga_transaksi = float(r.get("Harga", 0))
+        daftar_item = [x.strip() for x in teks_p.split(",") if x.strip()]
+
+        for item_str in daftar_item:
+          m = re.match(r"^(.*?)\s*\((\d+)\)$", item_str)
+          nama_bersih = m.group(1).strip() if m else item_str
+          qty_item = int(m.group(2)) if m else 1
+
+          if len(daftar_item) == 1 and harga_transaksi > 0:
+            nilai_item = harga_transaksi
+          else:
+            hrg_sat = harga_katalog_map.get(nama_bersih.lower(), 0)
+            nilai_item = (
+                hrg_sat * qty_item
+                if hrg_sat > 0
+                else (harga_transaksi if len(daftar_item) == 1 else 0)
+            )
+
+          baris_terlaris.append({
+              "Produk": nama_bersih,
+              "Terjual_Pcs": qty_item,
+              "Total_Nilai": nilai_item,
+          })
+
+      if baris_terlaris:
+        df_produk = (
+            pd.DataFrame(baris_terlaris)
+            .groupby("Produk", as_index=False)
+            .agg(
+                Terjual_Pcs=("Terjual_Pcs", "sum"),
+                Total_Nilai=("Total_Nilai", "sum"),
+            )
+            .sort_values(["Terjual_Pcs", "Total_Nilai"], ascending=False)
+            .head(10)
+        )
+        df_produk["Total_Nilai"] = df_produk["Total_Nilai"].apply(
+            lambda x: f"Rp {x:,.0f}"
+        )
+        st.dataframe(df_produk, use_container_width=True, hide_index=True)
+      else:
+        st.info("Belum ada rincian produk.")
