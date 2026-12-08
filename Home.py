@@ -118,7 +118,9 @@ def kurangi_stok_dari_teks(teks_pesanan, df_kat, ws_kat):
   return log_pengurangan
 def tampilkan_struk_thermal_58mm(info_struk):
   diskon = int(info_struk.get("diskon", 0))
-  subtotal_asli = int(info_struk.get("subtotal_asli", info_struk["total"] + diskon))
+  subtotal_asli = int(
+      info_struk.get("subtotal_asli", info_struk["total"] + diskon)
+  )
 
   baris_item_html = ""
   teks_wa_items = ""
@@ -145,8 +147,7 @@ def tampilkan_struk_thermal_58mm(info_struk):
         <div class="row"><span>Diskon</span><span>-Rp {diskon:,.0f}</span></div>
     """
     blok_diskon_wa = (
-        f"Subtotal: Rp {subtotal_asli:,.0f}\n"
-        f"Diskon  : -Rp {diskon:,.0f}\n"
+        f"Subtotal: Rp {subtotal_asli:,.0f}\nDiskon  : -Rp {diskon:,.0f}\n"
     )
 
   pesan_wa = (
@@ -158,9 +159,9 @@ def tampilkan_struk_thermal_58mm(info_struk):
       f"*TOTAL : Rp {info_struk['total']:,.0f}*\n"
       f"Diterima: Rp {info_struk['tunai']:,.0f}\n"
       f"Kembali : Rp {info_struk['kembali']:,.0f}\n"
-      f"------------------------\nTerima kasih atas kunjungan Anda!"
+      "------------------------\nTerima kasih atas kunjungan Anda!"
   )
-  link_wa = f"https://wa.me{urllib.parse.quote(pesan_wa)}"
+  link_wa = f"https://whatsapp.com{urllib.parse.quote(pesan_wa)}"
 
   data_json = json.dumps({
       "toko": NAMA_TOKO,
@@ -315,12 +316,15 @@ def tampilkan_struk_thermal_58mm(info_struk):
     """
   tinggi_box = 370 + (len(info_struk["items"]) * 32)
   components.html(html_struk, height=tinggi_box)
-  st.link_button(
-      "📲 Kirim Struk ke WhatsApp",
-      link_wa,
-      type="primary",
-      use_container_width=True,
+
+  st.markdown(
+      f'<a href="{link_wa}" target="_blank" rel="noopener noreferrer"'
+      ' style="display:block;width:100%;padding:12px;background-color:#15803D;color:white;text-align:center;text-decoration:none;border-radius:8px;font-weight:bold;margin-bottom:8px;">📲'
+      " Buka & Kirim Struk ke WhatsApp</a>",
+      unsafe_allow_html=True,
   )
+  with st.expander("📋 Salin Teks Struk Manual (Jika WA Terblokir Browser)"):
+    st.code(pesan_wa, language=None)
 if "keranjang_kasir" not in st.session_state:
   st.session_state.keranjang_kasir = []
 if "struk_terakhir" not in st.session_state:
