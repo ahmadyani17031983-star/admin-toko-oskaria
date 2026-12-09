@@ -11,15 +11,12 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 st.set_page_config(
-    page_title="Kasir 58mm & Laporan Penjualan",
-    page_icon="🍓",
-    layout="wide",
+    page_title="Kasir 58mm & Laporan Penjualan", page_icon="🍓", layout="wide"
 )
 
 NAMA_TOKO = "Oskaria f&b"
 ALAMAT_TOKO = "Jl. Poros Pare - Tanrutedong Sidrap"
 KONTAK_TOKO = "WA: 0851-7545-8884"
-
 st.title(f"🍓 {NAMA_TOKO}")
 
 try:
@@ -29,11 +26,17 @@ try:
   spreadsheet = client.open("Rekap_Pesanan_Toko")
   sheet = spreadsheet.sheet1
 except Exception as e:
-  st.error(
-      "Gagal terhubung ke Google Sheets. Pastikan Secrets & nama file sudah"
-      f" benar. Detail: {e}"
-  )
+  st.error(f"Gagal terhubung ke Google Sheets. Detail: {e}")
   st.stop()
+
+
+def bersihkan_angka(kolom):
+  return pd.to_numeric(
+      kolom.astype(str)
+      .str.replace(r"Rp|\s|\.", "", regex=True)
+      .str.replace(",", ".", regex=False),
+      errors="coerce",
+  ).fillna(0.0)
 
 
 def muat_atau_buat_sheet(nama_ws, header_kolom, data_awal=None):
@@ -65,109 +68,143 @@ ws_katalog, df_katalog = muat_atau_buat_sheet(
     ],
 )
 if not df_katalog.empty:
-  df_katalog["Harga_Satuan"] = pd.to_numeric(
-      df_katalog["Harga_Satuan"], errors="coerce"
-  ).fillna(0)
-  df_katalog["Stok_Harian"] = pd.to_numeric(
-      df_katalog["Stok_Harian"], errors="coerce"
-  ).fillna(0)
+  df_katalog["Harga_Satuan"] = bersihkan_angka(df_katalog["Harga_Satuan"])
+  df_katalog["Stok_Harian"] = bersihkan_angka(df_katalog["Stok_Harian"])
   df_katalog["Baris_Sheet"] = df_katalog.index + 2
 
 ws_modal, df_modal = muat_atau_buat_sheet(
-    "Belanja_Modal",
-    ["Waktu", "Keterangan", "Kategori", "Nominal"],
+    "Belanja_Modal", ["Waktu", "Keterangan", "Kategori", "Nominal"]
 )
 if not df_modal.empty and "Nominal" in df_modal.columns:
-  df_modal["Nominal"] = (
-      df_modal["Nominal"]
-      .astype(str)
-      .str.replace(r"[^\d]", "", regex=True)
-      .replace("", "0")
-      .astype(float)
-  )
+  df_modal["Nominal"] = bersihkan_angka(df_modal["Nominal"])
+
+
+def rapikan_sheet_otomatis(ws):
+  semua_baris = ws.get_all_values()
+  if len(semua_baris) <= 1:
+    return 0
+  header_standar = [
+      "Waktu",
+      "Pemesan",
+      "HP",
+      "Alamat",
+      "Pesanan",
+      "Ucapan",
+      "Kirim",
+      "Harga",
+      "Status",
+  ]
+  data_bersih = [header_standar]
+  for baris in semua_baris[1:]:
+    if not any(cell.strip() for cell in baris):
+      continue
+    if len(baris) >= 10:
+      waktu, pemesan, hp, alamat, pesanan = (
+          baris[0],
+          baris[1],
+          baris[2],
+          baris[3],
+          baris[4],
+      )
+      kol_f, kol_g, kol_h, kol_i, kol_j = [x.strip() for x in baris[5:10]]
+      if kol_i in ["Lunas", "DP", "Belum Bayar"] and re.sub(
+          r"[^\d]", "", kol_h
+      ):
+        ucapan, kirim, harga, status = (
+            kol_f,
+            kol_g,
+            re.sub(r"[^\d]", "", kol_h),
+            kol_i,
+        )
+      else:
+        if kol_f.isdigit() and int(kol_f) > 1 and f"({kol_f})" not in pesanan:
+          pesanan = f"{pesanan} ({kol_f})"
+        ucapan, kirim, harga = kol_g, kol_h, re.sub(r"[^\d]", "", kol_i)
+        status = kol_j if kol_j else "Lunas"
+      data_bersih.append([
+          waktu,
+          pemesan,
+          hp,
+          alamat,
+          pesanan,
+          ucapan,
+          kirim,
+          int(harga) if harga else 0,
+          status,
+      ])
+    elif len(baris) == 9:
+      harga = re.sub(r"[^\d]", "", baris[7])
+      data_bersih.append(
+          baris[:7] + [int(harga) if harga else 0, baris[8] or "Lunas"]
+      )
+  ws.clear()
+  ws.update("A1", data_bersih, value_input_option="USER_ENTERED")
+  return len(data_bersih) - 1
 
 
 def kurangi_stok_dari_teks(teks_pesanan, df_kat, ws_kat):
   if df_kat.empty or not teks_pesanan:
     return []
-  log_pengurangan = []
-  teks_lower = str(teks_pesanan).lower()
-
+  log_pengurangan, teks_lower = [], str(teks_pesanan).lower()
   df_sorted = df_kat.assign(
       panjang=df_kat["Nama_Produk"].astype(str).str.len()
   ).sort_values("panjang", ascending=False)
-
   for _, row in df_sorted.iterrows():
     nama_prod = str(row["Nama_Produk"]).strip()
     nama_lower = nama_prod.lower()
     if nama_lower and nama_lower in teks_lower:
-      qty = 1
-      pola_setelah = re.search(
+      p1 = re.search(
           re.escape(nama_lower) + r"\s*[\(\[x\*]?\s*(\d+)", teks_lower
       )
-      pola_sebelum = re.search(
-          r"(\d+)\s*[x\*]?\s*" + re.escape(nama_lower), teks_lower
-      )
-      if pola_setelah:
-        qty = int(pola_setelah.group(1))
-      elif pola_sebelum:
-        qty = int(pola_sebelum.group(1))
-
-      baris_k = int(row["Baris_Sheet"])
-      stok_lama = int(row["Stok_Harian"])
-      stok_baru = max(stok_lama - qty, 0)
-      ws_kat.update_cell(baris_k, 3, stok_baru)
+      p2 = re.search(r"(\d+)\s*[x\*]?\s*" + re.escape(nama_lower), teks_lower)
+      qty = int(p1.group(1)) if p1 else (int(p2.group(1)) if p2 else 1)
+      stok_baru = max(int(row["Stok_Harian"]) - qty, 0)
+      ws_kat.update_cell(int(row["Baris_Sheet"]), 3, stok_baru)
       log_pengurangan.append(f"{nama_prod} (-{qty} pcs, sisa {stok_baru})")
       teks_lower = teks_lower.replace(nama_lower, "")
-
   return log_pengurangan
 def tampilkan_struk_thermal_58mm(info_struk):
   diskon = int(info_struk.get("diskon", 0))
   subtotal_asli = int(
       info_struk.get("subtotal_asli", info_struk["total"] + diskon)
   )
-
-  baris_item_html = ""
-  teks_wa_items = ""
+  baris_item_html, teks_wa_items = "", ""
   for it in info_struk["items"]:
-    baris_item_html += f"""
-        <div style="margin-bottom: 4px;">
-            <div style="font-weight: bold;">{it['nama']}</div>
-            <div style="display: flex; justify-content: space-between;">
-                <span>{it['qty']} x Rp {it['harga']:,.0f}</span>
-                <span>Rp {it['subtotal']:,.0f}</span>
-            </div>
-        </div>
-        """
+    baris_item_html += (
+        f'<div style="margin-bottom:4px;"><div'
+        f' style="font-weight:bold;">{it["nama"]}</div><div'
+        f' style="display:flex;justify-content:space-between;"><span>{it["qty"]}'
+        f' x Rp {it["harga"]:,.0f}</span><span>Rp'
+        f' {it["subtotal"]:,.0f}</span></div></div>'
+    )
     teks_wa_items += (
         f"- {it['nama']} ({it['qty']} x Rp {it['harga']:,.0f}) = Rp"
         f" {it['subtotal']:,.0f}\n"
     )
-
-  blok_diskon_html = ""
-  blok_diskon_wa = ""
-  if diskon > 0:
-    blok_diskon_html = f"""
-        <div class="row"><span>Subtotal</span><span>Rp {subtotal_asli:,.0f}</span></div>
-        <div class="row"><span>Diskon</span><span>-Rp {diskon:,.0f}</span></div>
-    """
-    blok_diskon_wa = (
-        f"Subtotal: Rp {subtotal_asli:,.0f}\nDiskon  : -Rp {diskon:,.0f}\n"
-    )
-
-  pesan_wa = (
-      f"*{NAMA_TOKO}*\n{ALAMAT_TOKO}\n------------------------\n"
-      f"Waktu : {info_struk['waktu']}\nPembeli: {info_struk['pembeli']}\n"
-      f"Bayar : {info_struk['metode']} ({info_struk['status']})\n"
-      f"------------------------\n{teks_wa_items}------------------------\n"
-      f"{blok_diskon_wa}"
-      f"*TOTAL : Rp {info_struk['total']:,.0f}*\n"
-      f"Diterima: Rp {info_struk['tunai']:,.0f}\n"
-      f"Kembali : Rp {info_struk['kembali']:,.0f}\n"
-      "------------------------\nTerima kasih atas kunjungan Anda!"
+  blok_diskon_html = (
+      f'<div class="row"><span>Subtotal</span><span>Rp'
+      f' {subtotal_asli:,.0f}</span></div><div'
+      f' class="row"><span>Diskon</span><span>-Rp'
+      f" {diskon:,.0f}</span></div>"
+      if diskon > 0
+      else ""
   )
-  link_wa = f"https://whatsapp.com{urllib.parse.quote(pesan_wa)}"
-
+  blok_diskon_wa = (
+      f"Subtotal: Rp {subtotal_asli:,.0f}\nDiskon  : -Rp {diskon:,.0f}\n"
+      if diskon > 0
+      else ""
+  )
+  pesan_wa = (
+      f"*{NAMA_TOKO}*\n{ALAMAT_TOKO}\n------------------------\nWaktu :"
+      f" {info_struk['waktu']}\nPembeli: {info_struk['pembeli']}\nBayar :"
+      f" {info_struk['metode']}"
+      f" ({info_struk['status']})\n------------------------\n{teks_wa_items}------------------------\n{blok_diskon_wa}*TOTAL"
+      f" : Rp {info_struk['total']:,.0f}*\nDiterima: Rp"
+      f" {info_struk['tunai']:,.0f}\nKembali : Rp"
+      f" {info_struk['kembali']:,.0f}\n------------------------\nTerima kasih"
+      " atas kunjungan Anda!"
+  )
+  link_wa = f"https://wa.me{urllib.parse.quote(pesan_wa)}"
   data_json = json.dumps({
       "toko": NAMA_TOKO,
       "alamat": ALAMAT_TOKO,
@@ -190,138 +227,50 @@ def tampilkan_struk_thermal_58mm(info_struk):
       "tunai": f"Rp {info_struk['tunai']:,.0f}",
       "kembali": f"Rp {info_struk['kembali']:,.0f}",
   })
-
-  html_struk = f"""
-    <!DOCTYPE html>
-    <html>
-    <head>
-    <style>
-        @media print {{
-            @page {{ margin: 0; size: 58mm auto; }}
-            body {{ margin: 0; padding: 0; }}
-            .no-print {{ display: none !important; }}
-        }}
-        body {{
-            font-family: 'Courier New', monospace; font-size: 11px;
-            width: 48mm; margin: 0 auto; color: #000; background: #fff;
-        }}
-        .center {{ text-align: center; }}
-        .bold {{ font-weight: bold; }}
-        .line {{ border-top: 1px dashed #000; margin: 5px 0; }}
-        .row {{ display: flex; justify-content: space-between; margin: 2px 0; }}
-        .btn {{
-            width: 100%; padding: 10px; margin-top: 8px; color: #fff;
-            border: none; border-radius: 6px; font-size: 12px; font-weight: bold;
-            cursor: pointer; display: block; text-align: center;
-            text-decoration: none; box-sizing: border-box;
-        }}
-        .btn-bt {{ background: #1E3A8A; }}
-        .btn-usb {{ background: #475569; }}
-        #bt-status {{ font-size: 10px; text-align: center; margin-top: 5px; color: #1E3A8A; }}
-    </style>
-    </head>
-    <body>
-        <div class="center bold" style="font-size: 13px;">{NAMA_TOKO}</div>
-        <div class="center" style="font-size: 10px;">{ALAMAT_TOKO}</div>
-        <div class="center" style="font-size: 10px;">{KONTAK_TOKO}</div>
-        <div class="line"></div>
-        <div style="font-size: 10px;">Waktu : {info_struk['waktu']}</div>
-        <div style="font-size: 10px;">Pembeli: {info_struk['pembeli']}</div>
-        <div style="font-size: 10px;">Bayar : {info_struk['metode']} ({info_struk['status']})</div>
-        <div class="line"></div>
-        {baris_item_html}
-        <div class="line"></div>
-        {blok_diskon_html}
-        <div class="row bold" style="font-size: 12px;"><span>TOTAL</span><span>Rp {info_struk['total']:,.0f}</span></div>
-        <div class="row"><span>Diterima</span><span>Rp {info_struk['tunai']:,.0f}</span></div>
-        <div class="row bold"><span>Kembali</span><span>Rp {info_struk['kembali']:,.0f}</span></div>
-        <div class="line"></div>
-        <div class="center" style="font-size: 10px; margin-top: 6px;">Terima Kasih Atas Kunjungan Anda!</div>
-        <div class="no-print">
-            <button class="btn btn-bt" onclick="cetakBluetooth()">🔵 Cetak Bluetooth (CP-58B)</button>
-            <div id="bt-status"></div>
-            <button class="btn btn-usb" onclick="window.print()">🖨️ Print Laptop / USB</button>
-        </div>
-        <script>
-        const STRUK = {data_json};
-        function rataKiriKanan(kiri, kanan, lebar = 32) {{
-            let spasi = lebar - kiri.length - kanan.length;
-            if (spasi < 1) spasi = 1;
-            return kiri + " ".repeat(spasi) + kanan + "\\n";
-        }}
-        async function cetakBluetooth() {{
-            const statusEl = document.getElementById("bt-status");
-            if (!navigator.bluetooth) {{
-                statusEl.innerText = "Gunakan Google Chrome di HP Android untuk cetak Bluetooth.";
-                return;
-            }}
-            try {{
-                statusEl.innerText = "Mencari printer Bluetooth...";
-                const device = await navigator.bluetooth.requestDevice({{
-                    acceptAllDevices: true,
-                    optionalServices: [
-                        "000018f0-0000-1000-8000-00805f9b34fb",
-                        "e7810a71-73ae-499d-8c15-faa9aef0c3f2",
-                        "49535343-fe7d-4ae5-8fa9-9fafd205e455"
-                    ]
-                }});
-                statusEl.innerText = "Menyambungkan ke " + (device.name || "Printer") + "...";
-                const server = await device.gatt.connect();
-                const services = await server.getPrimaryServices();
-                let charCetak = null;
-                for (const svc of services) {{
-                    const chars = await svc.getCharacteristics();
-                    for (const ch of chars) {{
-                        if (ch.properties.write || ch.properties.writeWithoutResponse) {{
-                            charCetak = ch;
-                            break;
-                        }}
-                    }}
-                    if (charCetak) break;
-                }}
-                if (!charCetak) {{
-                    statusEl.innerText = "Karakteristik cetak tidak ditemukan.";
-                    return;
-                }}
-                const ESC = "\\x1B";
-                let teks = ESC + "@";
-                teks += ESC + "a\\x01" + ESC + "E\\x01" + STRUK.toko + "\\n" + ESC + "E\\x00";
-                teks += STRUK.alamat + "\\n" + STRUK.kontak + "\\n--------------------------------\\n";
-                teks += ESC + "a\\x00Waktu  : " + STRUK.waktu + "\\nPembeli: " + STRUK.pembeli + "\\nBayar  : " + STRUK.metode + "\\n--------------------------------\\n";
-                for (const it of STRUK.items) {{
-                    teks += it.nama + "\\n" + rataKiriKanan("  " + it.detail, it.sub);
-                }}
-                teks += "--------------------------------\\n";
-                if (STRUK.ada_diskon) {{
-                    teks += rataKiriKanan("Subtotal", STRUK.subtotal_asli);
-                    teks += rataKiriKanan("Diskon", STRUK.diskon);
-                }}
-                teks += ESC + "E\\x01" + rataKiriKanan("TOTAL", STRUK.total) + ESC + "E\\x00";
-                teks += rataKiriKanan("Diterima", STRUK.tunai);
-                teks += ESC + "E\\x01" + rataKiriKanan("Kembali", STRUK.kembali) + ESC + "E\\x00";
-                teks += "--------------------------------\\n" + ESC + "a\\x01Terima Kasih Atas Kunjungan Anda!\\n\\n\\n";
-                const dataBytes = new TextEncoder().encode(teks);
-                for (let i = 0; i < dataBytes.length; i += 100) {{
-                    const slice = dataBytes.slice(i, i + 100);
-                    if (charCetak.properties.writeWithoutResponse) {{
-                        await charCetak.writeValueWithoutResponse(slice);
-                    }} else {{
-                        await charCetak.writeValue(slice);
-                    }}
-                    await new Promise(r => setTimeout(r, 30));
-                }}
-                statusEl.innerText = "✅ Struk berhasil dicetak!";
-            }} catch (err) {{
-                statusEl.innerText = "Info: " + err.message;
-            }}
-        }}
-        </script>
-    </body>
-    </html>
-    """
-  tinggi_box = 370 + (len(info_struk["items"]) * 32)
-  components.html(html_struk, height=tinggi_box)
-
+  html_struk = f"""<!DOCTYPE html><html><head><style>
+  @media print{{@page{{margin:0;size:58mm auto;}}body{{margin:0;padding:0;}}.no-print{{display:none !important;}}}}
+  body{{font-family:'Courier New',monospace;font-size:11px;width:48mm;margin:0 auto;color:#000;background:#fff;}}
+  .center{{text-align:center;}}.bold{{font-weight:bold;}}.line{{border-top:1px dashed #000;margin:5px 0;}}
+  .row{{display:flex;justify-content:space-between;margin:2px 0;}}
+  .btn{{width:100%;padding:10px;margin-top:8px;color:#fff;border:none;border-radius:6px;font-size:12px;font-weight:bold;cursor:pointer;display:block;text-align:center;text-decoration:none;box-sizing:border-box;}}
+  .btn-bt{{background:#1E3A8A;}}.btn-usb{{background:#475569;}}#bt-status{{font-size:10px;text-align:center;margin-top:5px;color:#1E3A8A;}}
+  </style></head><body>
+  <div class="center bold" style="font-size:13px;">{NAMA_TOKO}</div>
+  <div class="center" style="font-size:10px;">{ALAMAT_TOKO}</div><div class="center" style="font-size:10px;">{KONTAK_TOKO}</div>
+  <div class="line"></div>
+  <div style="font-size:10px;">Waktu : {info_struk['waktu']}</div><div style="font-size:10px;">Pembeli: {info_struk['pembeli']}</div><div style="font-size:10px;">Bayar : {info_struk['metode']} ({info_struk['status']})</div>
+  <div class="line"></div>{baris_item_html}<div class="line"></div>{blok_diskon_html}
+  <div class="row bold" style="font-size:12px;"><span>TOTAL</span><span>Rp {info_struk['total']:,.0f}</span></div>
+  <div class="row"><span>Diterima</span><span>Rp {info_struk['tunai']:,.0f}</span></div>
+  <div class="row bold"><span>Kembali</span><span>Rp {info_struk['kembali']:,.0f}</span></div>
+  <div class="line"></div><div class="center" style="font-size:10px;margin-top:6px;">Terima Kasih Atas Kunjungan Anda!</div>
+  <div class="no-print"><button class="btn btn-bt" onclick="cetakBluetooth()">🔵 Cetak Bluetooth (CP-58B)</button><div id="bt-status"></div><button class="btn btn-usb" onclick="window.print()">🖨️ Print Laptop / USB</button></div>
+  <script>
+  const STRUK={data_json};
+  function rataKiriKanan(k,n,l=32){{let s=l-k.length-n.length;if(s<1)s=1;return k+" ".repeat(s)+n+"\\n";}}
+  async function cetakBluetooth(){{
+    const el=document.getElementById("bt-status");
+    if(!navigator.bluetooth){{el.innerText="Gunakan Chrome di Android untuk Bluetooth.";return;}}
+    try{{
+      el.innerText="Mencari printer...";
+      const dev=await navigator.bluetooth.requestDevice({{acceptAllDevices:true,optionalServices:["000018f0-0000-1000-8000-00805f9b34fb","e7810a71-73ae-499d-8c15-faa9aef0c3f2","49535343-fe7d-4ae5-8fa9-9fafd205e455"]}});
+      const srv=await dev.gatt.connect();const svcs=await srv.getPrimaryServices();let ch=null;
+      for(const s of svcs){{for(const c of await s.getCharacteristics()){{if(c.properties.write||c.properties.writeWithoutResponse){{ch=c;break;}}}}if(ch)break;}}
+      if(!ch){{el.innerText="Karakteristik cetak tidak ditemukan.";return;}}
+      const ESC="\\x1B";let t=ESC+"@"+ESC+"a\\x01"+ESC+"E\\x01"+STRUK.toko+"\\n"+ESC+"E\\x00"+STRUK.alamat+"\\n"+STRUK.kontak+"\\n--------------------------------\\n";
+      t+=ESC+"a\\x00Waktu  : "+STRUK.waktu+"\\nPembeli: "+STRUK.pembeli+"\\nBayar  : "+STRUK.metode+"\\n--------------------------------\\n";
+      for(const it of STRUK.items){{t+=it.nama+"\\n"+rataKiriKanan("  "+it.detail,it.sub);}}
+      t+="--------------------------------\\n";
+      if(STRUK.ada_diskon){{t+=rataKiriKanan("Subtotal",STRUK.subtotal_asli)+rataKiriKanan("Diskon",STRUK.diskon);}}
+      t+=ESC+"E\\x01"+rataKiriKanan("TOTAL",STRUK.total)+ESC+"E\\x00"+rataKiriKanan("Diterima",STRUK.tunai)+ESC+"E\\x01"+rataKiriKanan("Kembali",STRUK.kembali)+ESC+"E\\x00";
+      t+="--------------------------------\\n"+ESC+"a\\x01Terima Kasih Atas Kunjungan Anda!\\n\\n\\n";
+      const b=new TextEncoder().encode(t);
+      for(let i=0;i<b.length;i+=100){{const sl=b.slice(i,i+100);if(ch.properties.writeWithoutResponse)await ch.writeValueWithoutResponse(sl);else await ch.writeValue(sl);await new Promise(r=>setTimeout(r,30));}}
+      el.innerText="✅ Struk berhasil dicetak!";
+    }}catch(e){{el.innerText="Info: "+e.message;}}
+  }}
+  </script></body></html>"""
+  components.html(html_struk, height=370 + (len(info_struk["items"]) * 32))
   st.markdown(
       f'<a href="{link_wa}" target="_blank" rel="noopener noreferrer"'
       ' style="display:block;width:100%;padding:12px;background-color:#15803D;color:white;text-align:center;text-decoration:none;border-radius:8px;font-weight:bold;margin-bottom:8px;">📲'
@@ -338,13 +287,7 @@ if "struk_terakhir" not in st.session_state:
 records = sheet.get_all_records()
 df = pd.DataFrame(records) if records else pd.DataFrame()
 if not df.empty and "Harga" in df.columns:
-  df["Harga"] = (
-      df["Harga"]
-      .astype(str)
-      .str.replace(r"[^\d]", "", regex=True)
-      .replace("", "0")
-      .astype(float)
-  )
+  df["Harga"] = bersihkan_angka(df["Harga"])
   df["Baris_Sheet"] = df.index + 2
 
 tab_pos, tab_wa, tab_katalog, tab_statistik = st.tabs((
@@ -354,39 +297,32 @@ tab_pos, tab_wa, tab_katalog, tab_statistik = st.tabs((
     "📊 4. Statistik, Laba & Export",
 ))
 
-# =====================================================================
-# TAB 1: KASIR JUAL LANGSUNG + KERANJANG + DISKON + STRUK 58MM
-# =====================================================================
 with tab_pos:
   col_pos_kiri, col_pos_kanan = st.columns((1.2, 1))
-
   with col_pos_kiri:
     st.subheader("🛒 Tambah Produk ke Keranjang")
     opsi_produk = (
         df_katalog["Nama_Produk"].tolist() if not df_katalog.empty else []
     ) + ["+ Item Manual (Custom)"]
-
     pilih_item = st.selectbox("Pilih Produk:", opsi_produk, key="pos_pilih")
-
     if pilih_item == "+ Item Manual (Custom)":
       nama_item = st.text_input(
           "Ketik Nama Produk:", placeholder="Contoh: Parcel Spesial"
       )
-      harga_default = 0
-      stok_tersedia = None
+      harga_default, stok_tersedia = 0, None
     else:
       row_kat = df_katalog[df_katalog["Nama_Produk"] == pilih_item].iloc[0]
-      nama_item = pilih_item
-      harga_default = int(row_kat["Harga_Satuan"])
-      stok_tersedia = int(row_kat["Stok_Harian"])
+      nama_item, harga_default, stok_tersedia = (
+          pilih_item,
+          int(row_kat["Harga_Satuan"]),
+          int(row_kat["Stok_Harian"]),
+      )
       st.caption(f"Sisa stok hari ini: **{stok_tersedia} pcs**")
-
     c_qty, c_hrg = st.columns(2)
     qty_item = c_qty.number_input("Jumlah (Qty):", min_value=1, value=1, step=1)
     hrg_item = c_hrg.number_input(
         "Harga Satuan (Rp):", min_value=0, value=harga_default, step=5000
     )
-
     if st.button("➕ Tambah ke Keranjang", use_container_width=True):
       if not nama_item.strip() or hrg_item <= 0:
         st.warning("Nama produk dan harga wajib diisi.")
@@ -400,12 +336,10 @@ with tab_pos:
             "subtotal": int(qty_item * hrg_item),
         })
         st.rerun()
-
     if st.session_state.keranjang_kasir:
       st.markdown("#### 🧾 Daftar Belanja Saat Ini")
-      df_cart = pd.DataFrame(st.session_state.keranjang_kasir)
       st.dataframe(
-          df_cart.rename(
+          pd.DataFrame(st.session_state.keranjang_kasir).rename(
               columns={
                   "nama": "Produk",
                   "qty": "Qty",
@@ -419,7 +353,6 @@ with tab_pos:
       if st.button("🗑️ Kosongkan Keranjang"):
         st.session_state.keranjang_kasir = []
         st.rerun()
-
       subtotal_belanja = sum(
           x["subtotal"] for x in st.session_state.keranjang_kasir
       )
@@ -431,13 +364,11 @@ with tab_pos:
           step=5000,
       )
       total_belanja = max(subtotal_belanja - diskon_rp, 0)
-
       if diskon_rp > 0:
         st.caption(
             f"Subtotal: Rp {subtotal_belanja:,.0f} | Diskon: -Rp {diskon_rp:,.0f}"
         )
       st.success(f"### TOTAL BELANJA: Rp {total_belanja:,.0f}")
-
       c_byr1, c_byr2 = st.columns(2)
       nama_pembeli = c_byr1.text_input(
           "Nama Pembeli (Opsional):", placeholder="Pembeli Langsung"
@@ -445,7 +376,6 @@ with tab_pos:
       metode_bayar = c_byr2.selectbox(
           "Metode Bayar:", ("Tunai (Cash)", "Transfer / QRIS", "DP / Hutang")
       )
-
       if metode_bayar == "Tunai (Cash)":
         uang_diterima = st.number_input(
             "Uang Diterima (Rp):",
@@ -457,16 +387,13 @@ with tab_pos:
         status_bayar = "Lunas" if uang_diterima >= total_belanja else "DP"
         st.info(f"💵 **Uang Kembalian: Rp {kembalian:,.0f}**")
       elif metode_bayar == "Transfer / QRIS":
-        uang_diterima = total_belanja
-        kembalian = 0
-        status_bayar = "Lunas"
+        uang_diterima, kembalian, status_bayar = total_belanja, 0, "Lunas"
       else:
         uang_diterima = st.number_input(
             "Uang DP Diterima (Rp):", min_value=0, value=0, step=5000
         )
         kembalian = 0
         status_bayar = "DP" if uang_diterima > 0 else "Belum Bayar"
-
       if st.button(
           "💾 Simpan Transaksi & Buat Struk",
           type="primary",
@@ -478,25 +405,10 @@ with tab_pos:
         ringkasan_item = ", ".join(
             f"{x['nama']} ({x['qty']})"
             for x in st.session_state.keranjang_kasir
-        )
-        if diskon_rp > 0:
-          ringkasan_item += f" [Diskon Rp {diskon_rp:,.0f}]"
-
+        ) + (f" [Diskon Rp {diskon_rp:,.0f}]" if diskon_rp > 0 else "")
         pembeli_final = (
             nama_pembeli.strip() if nama_pembeli.strip() else "Pembeli Langsung"
         )
-
-        baris_baru = [
-            waktu_wita,
-            pembeli_final,
-            "-",
-            f"Toko ({metode_bayar})",
-            ringkasan_item,
-            "-",
-            "Langsung",
-            total_belanja,
-            status_bayar,
-        ]
         if not sheet.row_values(1):
           sheet.append_row([
               "Waktu",
@@ -509,16 +421,29 @@ with tab_pos:
               "Harga",
               "Status",
           ])
-        sheet.append_row(baris_baru, value_input_option="USER_ENTERED")
-
+        sheet.append_row(
+            [
+                waktu_wita,
+                pembeli_final,
+                "-",
+                f"Toko ({metode_bayar})",
+                ringkasan_item,
+                "-",
+                "Langsung",
+                total_belanja,
+                status_bayar,
+            ],
+            value_input_option="USER_ENTERED",
+        )
         if not df_katalog.empty:
           for x in st.session_state.keranjang_kasir:
             cocok = df_katalog[df_katalog["Nama_Produk"] == x["nama"]]
             if not cocok.empty:
-              baris_k = int(cocok.iloc[0]["Baris_Sheet"])
-              stok_baru = max(int(cocok.iloc[0]["Stok_Harian"]) - x["qty"], 0)
-              ws_katalog.update_cell(baris_k, 3, stok_baru)
-
+              ws_katalog.update_cell(
+                  int(cocok.iloc[0]["Baris_Sheet"]),
+                  3,
+                  max(int(cocok.iloc[0]["Stok_Harian"]) - x["qty"], 0),
+              )
         st.session_state.struk_terakhir = {
             "waktu": waktu_wita,
             "pembeli": pembeli_final,
@@ -534,22 +459,14 @@ with tab_pos:
         st.session_state.keranjang_kasir = []
         st.success("✅ Transaksi berhasil disimpan & stok diperbarui!")
         st.rerun()
-
   with col_pos_kanan:
     st.subheader("🖨️ Struk Nota Siap Cetak (58mm)")
     if st.session_state.struk_terakhir is not None:
       tampilkan_struk_thermal_58mm(st.session_state.struk_terakhir)
     else:
-      st.info(
-          "Struk nota 58mm akan otomatis muncul di sini setelah transaksi"
-          " disimpan."
-      )
-# =====================================================================
-# TAB 2: ORDER WA, UPDATE STATUS, HAPUS SALAH INPUT & CETAK STRUK ULANG
-# =====================================================================
+      st.info("Struk nota 58mm akan muncul di sini setelah transaksi disimpan.")
 with tab_wa:
   col1, col2 = st.columns((1, 1.3))
-
   with col1:
     st.subheader("➕ Input Pesanan dari Format WA")
     teks_wa = st.text_area(
@@ -564,8 +481,7 @@ with tab_wa:
     harga = st.number_input("Total Harga (Rp)", min_value=0, step=5000)
     status = st.selectbox("Status Bayar", ("Belum Bayar", "DP", "Lunas"))
     auto_potong_stok = st.checkbox(
-        "Otomatis kurangi stok katalog sesuai Jenis order",
-        value=True,
+        "Otomatis kurangi stok katalog sesuai Jenis order", value=True
     )
 
     if st.button("💾 Simpan Pesanan WA", type="primary", use_container_width=True):
@@ -615,10 +531,8 @@ with tab_wa:
               if data["Kirim"]
               else metode_wa
           )
-
         if not sheet.row_values(1):
           sheet.append_row(list(data.keys()))
-
         sheet.append_row(
             list(data.values()), value_input_option="USER_ENTERED"
         )
@@ -630,7 +544,6 @@ with tab_wa:
           )
           if hasil_potong:
             info_stok_msg = " | Stok terpotong: " + ", ".join(hasil_potong)
-
         st.success(f"✅ Pesanan WA berhasil disimpan!{info_stok_msg}")
         st.rerun()
 
@@ -673,7 +586,6 @@ with tab_wa:
               f"Status {row_terpilih['Pemesan']} diubah ke {status_baru}!"
           )
           st.rerun()
-
       with sub_del:
         st.warning(
             f"Yakin ingin menghapus transaksi **{row_terpilih['Pemesan']}**"
@@ -693,6 +605,7 @@ with tab_wa:
           sheet.delete_rows(no_baris)
           st.success("Transaksi berhasil dihapus!")
           st.rerun()
+
   with col2:
     st.subheader("📋 Riwayat Semua Transaksi")
     if not df.empty:
@@ -723,7 +636,6 @@ with tab_wa:
             if metode_raw.startswith("Toko (")
             else "Order WA / Transfer"
         )
-
         items_reprint = []
         teks_pesanan_raw = str(row_cetak.get("Pesanan", "Pesanan"))
         potongan_item = [
@@ -733,11 +645,10 @@ with tab_wa:
           m = re.match(r"^(.*?)\s*\((\d+)\)$", potongan_item[0])
           if m:
             nama_p, qty_p = m.group(1), int(m.group(2))
-            hrg_sat = total_cetak // max(qty_p, 1)
             items_reprint.append({
                 "nama": nama_p,
                 "qty": qty_p,
-                "harga": hrg_sat,
+                "harga": total_cetak // max(qty_p, 1),
                 "subtotal": total_cetak,
             })
           else:
@@ -768,8 +679,7 @@ with tab_wa:
                 "harga": hrg_k,
                 "subtotal": hrg_k * qty_p,
             })
-
-        info_reprint = {
+        tampilkan_struk_thermal_58mm({
             "waktu": str(row_cetak.get("Waktu", "")),
             "pembeli": str(row_cetak.get("Pemesan", "Pembeli")),
             "metode": metode_bersih,
@@ -780,13 +690,9 @@ with tab_wa:
             "total": total_cetak,
             "tunai": total_cetak if row_cetak.get("Status") == "Lunas" else 0,
             "kembali": 0,
-        }
-        tampilkan_struk_thermal_58mm(info_reprint)
+        })
     else:
       st.info("Belum ada data pesanan.")
-# =====================================================================
-# TAB 3: KELOLA KATALOG (TAMBAH, EDIT, HAPUS, RESET STOK) & BELANJA MODAL
-# =====================================================================
 with tab_katalog:
   ck1, ck2 = st.columns(2)
 
@@ -936,22 +842,38 @@ with tab_katalog:
 
     if not df_modal.empty:
       st.dataframe(df_modal.iloc[::-1], use_container_width=True, hide_index=True)
-# =====================================================================
-# TAB 4: STATISTIK, KEUNTUNGAN BERSIH & DOWNLOAD LAPORAN EXCEL
-# =====================================================================
 with tab_statistik:
   st.subheader("📊 Statistik Penjualan & Laba Bersih")
+  with st.expander(
+      "🛠️ Perbaiki Data Google Sheets yang Bergeser (Klik 1x Saja)"
+  ):
+    st.caption(
+        "Klik tombol ini sekali untuk merapikan kolom Google Sheets yang"
+        " bergeser agar seluruh omzet terhitung akurat."
+    )
+    if st.button("🔧 Rapikan & Sinkronkan Data Sekarang", type="primary"):
+      jml = rapikan_sheet_otomatis(sheet)
+      st.success(
+          f"✅ Selesai! {jml} transaksi berhasil dirapikan. Omzet sudah"
+          " diperbarui."
+      )
+      st.rerun()
+
   if df.empty:
     st.info("Belum ada data penjualan untuk dianalisis.")
   else:
     df_stat = df.copy()
     df_stat["Tanggal"] = pd.to_datetime(
-        df_stat["Waktu"], errors="coerce"
+        df_stat["Waktu"], format="mixed", errors="coerce"
     ).dt.date
 
     tgl_min = df_stat["Tanggal"].dropna().min()
     tgl_max = df_stat["Tanggal"].dropna().max()
-    if pd.notna(tgl_min) and pd.notna(tgl_max):
+
+    semua_periode = st.checkbox(
+        "Tampilkan semua tanggal (termasuk transaksi terbaru)", value=True
+    )
+    if not semua_periode and pd.notna(tgl_min) and pd.notna(tgl_max):
       c_tgl1, c_tgl2 = st.columns(2)
       mulai_tgl = c_tgl1.date_input("Dari Tanggal:", value=tgl_min)
       sampai_tgl = c_tgl2.date_input("Sampai Tanggal:", value=tgl_max)
@@ -959,7 +881,7 @@ with tab_statistik:
           (df_stat["Tanggal"] >= mulai_tgl) & (df_stat["Tanggal"] <= sampai_tgl)
       ]
     else:
-      mulai_tgl, sampai_tgl = None, None
+      mulai_tgl, sampai_tgl = tgl_min, tgl_max
 
     total_omzet = float(df_stat["Harga"].sum())
     omzet_lunas = float(df_stat[df_stat["Status"] == "Lunas"]["Harga"].sum())
@@ -967,15 +889,16 @@ with tab_statistik:
 
     total_modal = 0.0
     df_mod_stat = pd.DataFrame()
-    if not df_modal.empty and mulai_tgl and sampai_tgl:
+    if not df_modal.empty:
       df_mod_stat = df_modal.copy()
       df_mod_stat["Tanggal"] = pd.to_datetime(
-          df_mod_stat["Waktu"], errors="coerce"
+          df_mod_stat["Waktu"], format="mixed", errors="coerce"
       ).dt.date
-      df_mod_stat = df_mod_stat[
-          (df_mod_stat["Tanggal"] >= mulai_tgl)
-          & (df_mod_stat["Tanggal"] <= sampai_tgl)
-      ]
+      if not semua_periode and pd.notna(mulai_tgl) and pd.notna(sampai_tgl):
+        df_mod_stat = df_mod_stat[
+            (df_mod_stat["Tanggal"] >= mulai_tgl)
+            & (df_mod_stat["Tanggal"] <= sampai_tgl)
+        ]
       total_modal = float(df_mod_stat["Nominal"].sum())
 
     laba_bersih = omzet_lunas - total_modal
@@ -992,7 +915,6 @@ with tab_statistik:
           f"⏳ Masih ada tagihan DP / Belum Bayar sebesar **Rp {piutang_dp:,.0f}**."
       )
 
-    # Tombol Download Laporan Excel (.xlsx) atau CSV
     df_export_jual = df_stat.drop(
         columns=["Baris_Sheet", "Label_Pilih", "Tanggal"], errors="ignore"
     )
@@ -1012,7 +934,9 @@ with tab_statistik:
         "Keuntungan_Bersih_Rp": laba_bersih,
     }])
 
-    nama_file_dl = f"Laporan_{NAMA_TOKO.replace(' ', '_')}_{mulai_tgl}_sd_{sampai_tgl}"
+    nama_file_dl = (
+        f"Laporan_{NAMA_TOKO.replace(' ', '_')}_{mulai_tgl}_sd_{sampai_tgl}"
+    )
     try:
       buffer_excel = io.BytesIO()
       with pd.ExcelWriter(buffer_excel, engine="openpyxl") as writer:
@@ -1076,10 +1000,11 @@ with tab_statistik:
       )
 
       for _, r in df_stat.iterrows():
-        teks_p = str(r.get("Pesanan", "")).strip()
+        teks_p = re.sub(
+            r"\[Diskon.*?\]", "", str(r.get("Pesanan", ""))
+        ).strip()
         if not teks_p:
           continue
-        teks_p = re.sub(r"\[Diskon.*?\]", "", teks_p).strip()
         harga_transaksi = float(r.get("Harga", 0))
         daftar_item = [x.strip() for x in teks_p.split(",") if x.strip()]
 
