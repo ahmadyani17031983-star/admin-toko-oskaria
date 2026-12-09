@@ -121,22 +121,34 @@ def rapikan_sheet_otomatis(ws):
           pesanan = f"{pesanan} ({kol_f})"
         ucapan, kirim, harga = kol_g, kol_h, re.sub(r"[^\d]", "", kol_i)
         status = kol_j if kol_j else "Lunas"
-      data_bersih.append([
-          waktu,
-          pemesan,
-          hp,
-          alamat,
-          pesanan,
-          ucapan,
-          kirim,
-          int(harga) if harga else 0,
-          status,
-      ])
     elif len(baris) == 9:
+      waktu, pemesan, hp, alamat, pesanan, ucapan, kirim = baris[:7]
       harga = re.sub(r"[^\d]", "", baris[7])
-      data_bersih.append(
-          baris[:7] + [int(harga) if harga else 0, baris[8] or "Lunas"]
-      )
+      status = baris[8] if baris[8] else "Lunas"
+    else:
+      continue
+
+    if pemesan.strip() == "Pembeli Langsung":
+      pemesan = ""
+    if hp.strip() == "-":
+      hp = ""
+    if alamat.strip().startswith("Toko ("):
+      kirim = alamat.strip().replace("Toko (", "Langsung (")
+      alamat = ""
+    if ucapan.strip() == "-":
+      ucapan = ""
+
+    data_bersih.append([
+        waktu,
+        pemesan,
+        hp,
+        alamat,
+        pesanan,
+        ucapan,
+        kirim,
+        int(harga) if harga else 0,
+        status,
+    ])
   ws.clear()
   ws.update("A1", data_bersih, value_input_option="USER_ENTERED")
   return len(data_bersih) - 1
@@ -371,7 +383,7 @@ with tab_pos:
       st.success(f"### TOTAL BELANJA: Rp {total_belanja:,.0f}")
       c_byr1, c_byr2 = st.columns(2)
       nama_pembeli = c_byr1.text_input(
-          "Nama Pembeli (Opsional):", placeholder="Pembeli Langsung"
+          "Nama Pembeli (Opsional):", placeholder="Kosongkan jika umum"
       )
       metode_bayar = c_byr2.selectbox(
           "Metode Bayar:", ("Tunai (Cash)", "Transfer / QRIS", "DP / Hutang")
@@ -406,9 +418,7 @@ with tab_pos:
             f"{x['nama']} ({x['qty']})"
             for x in st.session_state.keranjang_kasir
         ) + (f" [Diskon Rp {diskon_rp:,.0f}]" if diskon_rp > 0 else "")
-        pembeli_final = (
-            nama_pembeli.strip() if nama_pembeli.strip() else "Pembeli Langsung"
-        )
+        pembeli_final = nama_pembeli.strip()
         if not sheet.row_values(1):
           sheet.append_row([
               "Waktu",
@@ -425,11 +435,11 @@ with tab_pos:
             [
                 waktu_wita,
                 pembeli_final,
-                "-",
-                f"Toko ({metode_bayar})",
+                "",
+                "",
                 ringkasan_item,
-                "-",
-                "Langsung",
+                "",
+                f"Langsung ({metode_bayar})",
                 total_belanja,
                 status_bayar,
             ],
@@ -446,7 +456,7 @@ with tab_pos:
               )
         st.session_state.struk_terakhir = {
             "waktu": waktu_wita,
-            "pembeli": pembeli_final,
+            "pembeli": pembeli_final or "Pembeli Langsung",
             "metode": metode_bayar,
             "status": status_bayar,
             "items": list(st.session_state.keranjang_kasir),
@@ -494,7 +504,7 @@ with tab_wa:
         data = {
             "Waktu": waktu_wita,
             "Pemesan": "",
-            "HP": "-",
+            "HP": "",
             "Alamat": "",
             "Pesanan": "",
             "Ucapan": "",
@@ -550,11 +560,12 @@ with tab_wa:
     if not df.empty and "Status" in df.columns:
       st.markdown("---")
       st.subheader("🔄 Update Status / Hapus Salah Input")
+      nama_tampil = df["Pemesan"].astype(str).replace("", "Umum")
       df["Label_Pilih"] = (
           "Baris "
           + df["Baris_Sheet"].astype(str)
           + " | "
-          + df["Pemesan"].astype(str)
+          + nama_tampil
           + " ("
           + df["Pesanan"].astype(str)
           + ") — ["
@@ -583,12 +594,14 @@ with tab_wa:
           kolom_status_idx = list(df.columns).index("Status") + 1
           sheet.update_cell(no_baris, kolom_status_idx, status_baru)
           st.success(
-              f"Status {row_terpilih['Pemesan']} diubah ke {status_baru}!"
+              f"Status {row_terpilih['Pemesan'] or 'Umum'} diubah ke"
+              f" {status_baru}!"
           )
           st.rerun()
       with sub_del:
         st.warning(
-            f"Yakin ingin menghapus transaksi **{row_terpilih['Pemesan']}**"
+            "Yakin ingin menghapus transaksi"
+            f" **{row_terpilih['Pemesan'] or 'Umum'}**"
             f" ({row_terpilih['Pesanan']}) senilai **Rp"
             f" {float(row_terpilih['Harga']):,.0f}**?"
         )
@@ -630,11 +643,11 @@ with tab_wa:
       if pilih_cetak:
         row_cetak = df_rev[df_rev["Label_Pilih"] == pilih_cetak].iloc[0]
         total_cetak = int(row_cetak["Harga"])
-        metode_raw = str(row_cetak.get("Alamat", "Order WA"))
+        metode_raw = str(row_cetak.get("Kirim", ""))
         metode_bersih = (
-            metode_raw.replace("Toko (", "").replace(")", "")
-            if metode_raw.startswith("Toko (")
-            else "Order WA / Transfer"
+            metode_raw.replace("Langsung (", "").rstrip(")")
+            if metode_raw.startswith("Langsung (")
+            else (metode_raw if metode_raw else "Order WA / Transfer")
         )
         items_reprint = []
         teks_pesanan_raw = str(row_cetak.get("Pesanan", "Pesanan"))
@@ -681,7 +694,9 @@ with tab_wa:
             })
         tampilkan_struk_thermal_58mm({
             "waktu": str(row_cetak.get("Waktu", "")),
-            "pembeli": str(row_cetak.get("Pemesan", "Pembeli")),
+            "pembeli": (
+                str(row_cetak.get("Pemesan", "")).strip() or "Pembeli Langsung"
+            ),
             "metode": metode_bersih,
             "status": str(row_cetak.get("Status", "Lunas")),
             "items": items_reprint,
@@ -848,14 +863,14 @@ with tab_statistik:
       "🛠️ Perbaiki Data Google Sheets yang Bergeser (Klik 1x Saja)"
   ):
     st.caption(
-        "Klik tombol ini sekali untuk merapikan kolom Google Sheets yang"
-        " bergeser agar seluruh omzet terhitung akurat."
+        "Klik tombol ini sekali untuk merapikan kolom Google Sheets agar"
+        " seluruh omzet dan struktur kolom sesuai header."
     )
     if st.button("🔧 Rapikan & Sinkronkan Data Sekarang", type="primary"):
       jml = rapikan_sheet_otomatis(sheet)
       st.success(
-          f"✅ Selesai! {jml} transaksi berhasil dirapikan. Omzet sudah"
-          " diperbarui."
+          f"✅ Selesai! {jml} transaksi berhasil dirapikan. Omzet & kolom"
+          " sudah diperbarui."
       )
       st.rerun()
 
