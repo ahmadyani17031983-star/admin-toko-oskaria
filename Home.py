@@ -6,6 +6,7 @@ import urllib.parse
 from zoneinfo import ZoneInfo
 import gspread
 import pandas as pd
+from PIL import Image, ImageDraw, ImageFont, ImageOps
 import plotly.express as px
 import streamlit as st
 import streamlit.components.v1 as components
@@ -291,8 +292,164 @@ def tampilkan_struk_thermal_58mm(info_struk):
   )
   with st.expander("📋 Salin Teks Struk Manual (Jika WA Terblokir Browser)"):
     st.code(pesan_wa, language=None)
+
+
+def buat_gambar_poster_story(
+    mode_single, daftar_item, foto_upload, warna_tema, judul_poster, catatan_promo
+):
+  if "Hijau" in warna_tema:
+    bg_color, card_color, accent_color, text_main = (
+        "#ECFDF5",
+        "#FFFFFF",
+        "#059669",
+        "#064E3B",
+    )
+  elif "Merah" in warna_tema:
+    bg_color, card_color, accent_color, text_main = (
+        "#FFF1F2",
+        "#FFFFFF",
+        "#BE123C",
+        "#881337",
+    )
+  else:
+    bg_color, card_color, accent_color, text_main = (
+        "#FFFBEB",
+        "#FFFFFF",
+        "#D97706",
+        "#78350F",
+    )
+
+  img = Image.new("RGB", (1080, 1920), color=bg_color)
+  draw = ImageDraw.Draw(img)
+
+  try:
+    font_toko = ImageFont.truetype("DejaVuSans-Bold.ttf", 54)
+    font_judul = ImageFont.truetype("DejaVuSans-Bold.ttf", 62)
+    font_produk_besar = ImageFont.truetype("DejaVuSans-Bold.ttf", 58)
+    font_harga_besar = ImageFont.truetype("DejaVuSans-Bold.ttf", 68)
+    font_item = ImageFont.truetype("DejaVuSans-Bold.ttf", 44)
+    font_harga = ImageFont.truetype("DejaVuSans.ttf", 40)
+    font_footer = ImageFont.truetype("DejaVuSans-Bold.ttf", 36)
+  except Exception:
+    font_toko = font_judul = font_produk_besar = font_harga_besar = (
+        ImageFont.load_default()
+    )
+    font_item = font_harga = font_footer = ImageFont.load_default()
+
+  draw.rectangle((0, 0, 1080, 240), fill=accent_color)
+  draw.text((70, 65), NAMA_TOKO.upper(), fill="#FFFFFF", font=font_toko)
+  draw.text(
+      (70, 145), "Fresh Fruit Parcel & Dessert", fill="#F3F4F6", font=font_harga
+  )
+  draw.text((70, 310), judul_poster, fill=text_main, font=font_judul)
+
+  if mode_single and daftar_item:
+    nama_i, harga_i, stok_i = daftar_item[0]
+    kotak_foto = (100, 420, 980, 1260)
+    if foto_upload is not None:
+      try:
+        foto_pil = Image.open(foto_upload)
+        foto_pil = ImageOps.exif_transpose(foto_pil).convert("RGB")
+        foto_fit = ImageOps.fit(
+            foto_pil, (880, 840), method=Image.Resampling.LANCZOS
+        )
+        draw.rounded_rectangle(
+            (92, 412, 988, 1268), radius=32, fill=accent_color
+        )
+        img.paste(foto_fit, (100, 420))
+      except Exception:
+        draw.rounded_rectangle(
+            kotak_foto, radius=32, fill=card_color, outline=accent_color, width=5
+        )
+        draw.text(
+            (250, 810), "Foto Produk Segar", fill=accent_color, font=font_item
+        )
+    else:
+      draw.rounded_rectangle(
+          kotak_foto, radius=32, fill=card_color, outline=accent_color, width=5
+      )
+      draw.text(
+          (230, 790),
+          "📸 Upload Foto Produk di Sebelah Kiri",
+          fill=accent_color,
+          font=font_harga,
+      )
+
+    draw.rounded_rectangle(
+        (70, 1300, 1010, 1620),
+        radius=30,
+        fill=card_color,
+        outline=accent_color,
+        width=5,
+    )
+    draw.text((110, 1335), nama_i[:28], fill="#111827", font=font_produk_besar)
+    draw.text((110, 1425), harga_i, fill=accent_color, font=font_harga_besar)
+    teks_sub = (
+        f"Sisa stok hari ini: {stok_i} pcs"
+        if not catatan_promo.strip()
+        else catatan_promo.strip()[:42]
+    )
+    draw.text((110, 1530), teks_sub, fill="#374151", font=font_harga)
+
+  else:
+    y_pos = 420
+    if foto_upload is not None:
+      try:
+        foto_pil = Image.open(foto_upload)
+        foto_pil = ImageOps.exif_transpose(foto_pil).convert("RGB")
+        foto_fit = ImageOps.fit(
+            foto_pil, (940, 420), method=Image.Resampling.LANCZOS
+        )
+        draw.rounded_rectangle(
+            (64, 414, 1016, 846), radius=26, fill=accent_color
+        )
+        img.paste(foto_fit, (70, 420))
+        y_pos = 880
+      except Exception:
+        y_pos = 420
+
+    maks_tampil = 4 if foto_upload is not None else 6
+    if daftar_item:
+      for nama_i, harga_i, stok_i in daftar_item[:maks_tampil]:
+        draw.rounded_rectangle(
+            (70, y_pos, 1010, y_pos + 160),
+            radius=26,
+            fill=card_color,
+            outline=accent_color,
+            width=4,
+        )
+        draw.text((110, y_pos + 25), nama_i[:30], fill="#111827", font=font_item)
+        info_bawah = f"{harga_i}   •   Sisa {stok_i} pcs"
+        draw.text(
+            (110, y_pos + 90), info_bawah, fill=accent_color, font=font_harga
+        )
+        y_pos += 185
+    else:
+      draw.text(
+          (70, 460),
+          "Pilih produk di sebelah kiri untuk menampilkan daftar.",
+          fill="#374151",
+          font=font_harga,
+      )
+
+  draw.rectangle((0, 1680, 1080, 1920), fill=accent_color)
+  draw.text(
+      (70, 1725),
+      f"Pesan Sekarang: {KONTAK_TOKO}",
+      fill="#FFFFFF",
+      font=font_footer,
+  )
+  draw.text((70, 1795), ALAMAT_TOKO, fill="#F3F4F6", font=font_harga)
+
+  buf_img = io.BytesIO()
+  img.save(buf_img, format="PNG")
+  return buf_img.getvalue()
+
+
+
 if "keranjang_kasir" not in st.session_state:
   st.session_state.keranjang_kasir = []
+
 if "struk_terakhir" not in st.session_state:
   st.session_state.struk_terakhir = None
 
@@ -302,11 +459,12 @@ if not df.empty and "Harga" in df.columns:
   df["Harga"] = bersihkan_angka(df["Harga"])
   df["Baris_Sheet"] = df.index + 2
 
-tab_pos, tab_wa, tab_katalog, tab_statistik = st.tabs((
+tab_pos, tab_wa, tab_katalog, tab_statistik, tab_promo = st.tabs((
     "⚡ 1. Kasir & Struk 58mm",
     "📝 2. Order WA, Riwayat & Hapus",
     "📦 3. Katalog, Stok & Modal",
     "📊 4. Statistik, Laba & Export",
+    "📲 5. Buat Story WA & Claude AI",
 ))
 
 with tab_pos:
@@ -1061,3 +1219,171 @@ with tab_statistik:
         st.dataframe(df_produk, use_container_width=True, hide_index=True)
       else:
         st.info("Belum ada rincian produk.")
+
+
+with tab_promo:
+  st.subheader("📲 Buat Story WA Jualan + Claude AI (Mode Gratis)")
+  st.caption(
+      "Buat poster foto produk satuan (1 slide = 1 foto) maupun poster daftar"
+      " menu lengkap beserta perintah caption siap salin untuk Claude AI."
+  )
+
+  col_pr1, col_pr2 = st.columns((1.15, 1))
+
+  with col_pr1:
+    st.markdown("#### 1️⃣ Pilih Jenis Slide & Produk")
+    jenis_slide = st.radio(
+        "Format Story WA yang Ingin Dibuat:",
+        (
+            "📸 Slide Produk Satuan (1 Foto Asli + Harga)",
+            "📋 Slide Katalog Lengkap (Daftar Banyak Menu + Caption)",
+        ),
+        horizontal=True,
+    )
+    is_single_mode = "Satuan" in jenis_slide
+
+    daftar_item_poster = []
+    rincian_menu_teks = ""
+
+    if not df_katalog.empty:
+      semua_produk = df_katalog["Nama_Produk"].tolist()
+      produk_ready = df_katalog[df_katalog["Stok_Harian"] > 0][
+          "Nama_Produk"
+      ].tolist()
+
+      if is_single_mode:
+        pilih_satu = st.selectbox(
+            "Pilih 1 Produk untuk Foto Story:",
+            options=semua_produk,
+            key="promo_satu_produk",
+        )
+        pilihan_promo = [pilih_satu] if pilih_satu else []
+      else:
+        pilihan_promo = st.multiselect(
+            "Pilih Produk yang Masuk ke Daftar Menu:",
+            options=semua_produk,
+            default=produk_ready if produk_ready else semua_produk,
+            key="promo_multi_produk",
+        )
+
+      for nama_p in pilihan_promo:
+        row_p = df_katalog[df_katalog["Nama_Produk"] == nama_p].iloc[0]
+        hrg_p = int(row_p["Harga_Satuan"])
+        stk_p = int(row_p["Stok_Harian"])
+        rincian_menu_teks += (
+            f"- {nama_p}: Rp {hrg_p:,.0f} (Sisa stok: {stk_p} pcs)\n"
+        )
+        daftar_item_poster.append((nama_p, f"Rp {hrg_p:,.0f}", stk_p))
+    else:
+      pilihan_promo = []
+      st.warning("Katalog produk masih kosong. Tambahkan produk di Tab 3.")
+
+    foto_produk_asli = st.file_uploader(
+        "📸 Upload Foto Produk Asli dari Galeri / Kamera HP:",
+        type=["jpg", "jpeg", "png", "webp"],
+        help="Foto otomatis dipotong proporsional agar pas di layar HP.",
+    )
+
+    c_set1, c_set2 = st.columns(2)
+    warna_tema = c_set1.selectbox(
+        "Warna Tema Poster:",
+        (
+            "Hijau Segar (Buah & Alami)",
+            "Merah Marun / Berry (Elegan)",
+            "Krem Hangat (Puding & Dessert)",
+        ),
+    )
+    judul_poster = c_set2.text_input(
+        "Judul Atas Poster:",
+        value="READY HARI INI! 🍓" if is_single_mode else "MENU READY HARI INI 📋",
+    )
+
+    catatan_tambahan = st.text_input(
+        "Catatan Promo / Keterangan Singkat (Opsional):",
+        placeholder=(
+            "Contoh: Gratis kartu ucapan, bisa antar area Sidrap hari ini"
+        ),
+    )
+
+    st.markdown("---")
+    st.markdown("#### 2️⃣ Perintah Caption untuk Claude AI (Mode Gratis)")
+    gaya_bahasa = st.selectbox(
+        "Gaya Bahasa yang Diinginkan:",
+        (
+            "Ramah, Hangat & Menggugah Selera (Cocok Ibu-ibu & Keluarga)",
+            "Singkat, Padat & Mendesak (Info Sisa Stok Terbatas / PO)",
+            "Ceria & Kekinian (Cocok Hampers / Anak Muda)",
+            "Sopan & Profesional (Cocok Parcel Ucapan / Instansi)",
+        ),
+    )
+
+    if is_single_mode:
+      prompt_claude = f"""Buatkan 2 variasi caption pendek & menarik untuk slide foto produk di WhatsApp Story toko '{NAMA_TOKO}' ({KONTAK_TOKO}).
+
+Produk yang difoto:
+{rincian_menu_teks if rincian_menu_teks else '- Parcel Buah Segar'}
+
+Gaya bahasa: {gaya_bahasa}
+Info tambahan: {catatan_tambahan if catatan_tambahan else 'Siap pesan antar area Sidrap atau ambil langsung di toko.'}
+
+Aturan penulisan:
+1. Maksimal 3-4 baris pendek per opsi agar tidak menutupi foto produk saat dibaca di Story WA.
+2. Gunakan emoji buah/makanan yang pas.
+3. Sertakan ajakan order langsung ke {KONTAK_TOKO}."""
+    else:
+      prompt_claude = f"""Buatkan caption lengkap tapi rapi untuk slide penutup (daftar menu) di WhatsApp Story toko '{NAMA_TOKO}' ({ALAMAT_TOKO}, {KONTAK_TOKO}).
+
+Daftar produk & harga ready hari ini:
+{rincian_menu_teks if rincian_menu_teks else '- Parcel Buah & Puding Segar'}
+
+Gaya bahasa: {gaya_bahasa}
+Info tambahan: {catatan_tambahan if catatan_tambahan else 'Bisa request kartu ucapan & kirim hari ini.'}
+
+Aturan penulisan:
+1. Buat 2 pilihan: Opsi 1 (Lengkap dengan daftar harga rapi pakai bullet/emoji), Opsi 2 (Singkat untuk reminder sore/last call).
+2. Mudah dibaca di layar HP dan langsung memancing pembeli chat ke {KONTAK_TOKO}."""
+
+    st.info(
+        "💡 **Cara Pakai Gratis:** Klik ikon **Copy (Salin)** di pojok kanan atas"
+        " kotak abu-abu di bawah ini, lalu buka aplikasi/web **Claude AI** dan"
+        " tempel (*Paste*)."
+    )
+    st.code(prompt_claude, language="text")
+    st.markdown(
+        '<a href="https://claude.ai" target="_blank"'
+        ' rel="noopener noreferrer"'
+        ' style="display:block;width:100%;padding:11px;background-color:#D97706;color:white;text-align:center;text-decoration:none;border-radius:8px;font-weight:bold;">🚀'
+        " Buka Claude.ai Sekarang</a>",
+        unsafe_allow_html=True,
+    )
+
+  with col_pr2:
+    st.markdown("#### 3️⃣ Hasil Poster Siap Upload WA Story")
+    byte_poster = buat_gambar_poster_story(
+        mode_single=is_single_mode,
+        daftar_item=daftar_item_poster,
+        foto_upload=foto_produk_asli,
+        warna_tema=warna_tema,
+        judul_poster=judul_poster,
+        catatan_promo=catatan_tambahan,
+    )
+
+    nama_file_poster = (
+        f"Story_{pilihan_promo[0].replace(' ', '_')}.png"
+        if (is_single_mode and pilihan_promo)
+        else f"Story_Katalog_{NAMA_TOKO.replace(' ', '_')}.png"
+    )
+
+    st.image(
+        byte_poster,
+        caption="Pratinjau Ukuran Layar HP (1080 x 1920 px)",
+        width=310,
+    )
+    st.download_button(
+        label="📥 Download Poster Story (.PNG)",
+        data=byte_poster,
+        file_name=nama_file_poster,
+        mime="image/png",
+        type="primary",
+        use_container_width=True,
+    )
