@@ -32,7 +32,7 @@ def buka_spreadsheet():
 
 
 @st.cache_data(ttl=30, show_spinner=False)
-def baca_sheet(_ws, id_ws, metode, *args):
+def baca_sheet(_ws, id_ws, versi, metode, *args):
   """Baca Google Sheets dengan cache 30 detik, coba ulang jika sibuk."""
   for percobaan in range(4):
     try:
@@ -45,20 +45,30 @@ def baca_sheet(_ws, id_ws, metode, *args):
       time.sleep(2 ** (percobaan + 1))
 
 
+@st.cache_resource(show_spinner=False)
+def versi_sheet():
+  return {}
+
+
 class Lembar:
-  """Worksheet dengan pembacaan ber-cache. Setiap penulisan menghapus cache."""
+  """Worksheet dengan pembacaan ber-cache. Penulisan membuat tab itu dibaca ulang."""
 
   TULIS = {"append_row", "append_rows", "update", "update_cell",
+           "batch_update",
            "delete_rows", "add_cols", "clear"}
 
   def __init__(self, ws):
     self._ws = ws
 
+  def _baca(self, metode, *args):
+    versi = versi_sheet().get(self._ws.id, 0)
+    return baca_sheet(self._ws, self._ws.id, versi, metode, *args)
+
   def get_all_records(self):
-    return baca_sheet(self._ws, self._ws.id, "get_all_records")
+    return self._baca("get_all_records")
 
   def row_values(self, baris):
-    return baca_sheet(self._ws, self._ws.id, "row_values", baris)
+    return self._baca("row_values", baris)
 
   def __getattr__(self, nama):
     asli = getattr(self._ws, nama)
@@ -69,7 +79,8 @@ class Lembar:
       try:
         return asli(*args, **kwargs)
       finally:
-        baca_sheet.clear()
+        versi = versi_sheet()
+        versi[self._ws.id] = versi.get(self._ws.id, 0) + 1
 
     return tulis
 
@@ -205,14 +216,16 @@ def id_baru():
 def batalkan_efek(id_trx, stok_json):
   """Kembalikan stok dan hapus catatan uang milik satu transaksi."""
   stok = json.loads(stok_json) if stok_json else {}
+  ubah_stok = []
   for nama, qty in stok.items():
     cocok = df_katalog[df_katalog["Nama_Produk"] == nama]
     if not cocok.empty:
-      ws_katalog.update_cell(
-          int(cocok.iloc[0]["Baris_Sheet"]),
-          3,
-          int(cocok.iloc[0]["Stok_Harian"]) + int(qty),
-      )
+      ubah_stok.append({
+          "range": f"C{int(cocok.iloc[0]['Baris_Sheet'])}",
+          "values": [[int(cocok.iloc[0]["Stok_Harian"]) + int(qty)]],
+      })
+  if ubah_stok:
+    ws_katalog.batch_update(ubah_stok)
   semua = ws_kas.get_all_values()
   kolom_ref = semua[0].index("Ref")
   # hapus dari bawah agar nomor baris di atasnya tidak bergeser
@@ -265,6 +278,7 @@ def kurangi_stok_dari_teks(teks_pesanan, df_kat, ws_kat, terpotong):
   df_sorted = df_kat.assign(
       panjang=df_kat["Nama_Produk"].astype(str).str.len()
   ).sort_values("panjang", ascending=False)
+  ubah_stok = []
   for _, row in df_sorted.iterrows():
     nama_prod = str(row["Nama_Produk"]).strip()
     nama_lower = nama_prod.lower()
@@ -275,10 +289,14 @@ def kurangi_stok_dari_teks(teks_pesanan, df_kat, ws_kat, terpotong):
       p2 = re.search(r"(\d+)\s*[x\*]?\s*" + re.escape(nama_lower), teks_lower)
       qty = int(p1.group(1)) if p1 else (int(p2.group(1)) if p2 else 1)
       stok_baru = max(int(row["Stok_Harian"]) - qty, 0)
-      ws_kat.update_cell(int(row["Baris_Sheet"]), 3, stok_baru)
+      ubah_stok.append(
+          {"range": f"C{int(row['Baris_Sheet'])}", "values": [[stok_baru]]}
+      )
       terpotong[nama_prod] = int(row["Stok_Harian"]) - stok_baru
       log_pengurangan.append(f"{nama_prod} (-{qty} pcs, sisa {stok_baru})")
       teks_lower = teks_lower.replace(nama_lower, "")
+  if ubah_stok:
+    ws_kat.batch_update(ubah_stok)
   return log_pengurangan
 def tampilkan_struk_thermal_58mm(info_struk):
   diskon = int(info_struk.get("diskon", 0))
@@ -751,14 +769,16 @@ with tab_pos:
             jumlah_per_produk[x["nama"]] = (
                 jumlah_per_produk.get(x["nama"], 0) + x["qty"]
             )
+          ubah_stok = []
           for nama_produk, qty_total in jumlah_per_produk.items():
             cocok = df_katalog[df_katalog["Nama_Produk"] == nama_produk]
             if not cocok.empty:
-              ws_katalog.update_cell(
-                  int(cocok.iloc[0]["Baris_Sheet"]),
-                  3,
-                  max(int(cocok.iloc[0]["Stok_Harian"]) - qty_total, 0),
-              )
+              ubah_stok.append({
+                  "range": f"C{int(cocok.iloc[0]['Baris_Sheet'])}",
+                  "values": [[max(int(cocok.iloc[0]["Stok_Harian"]) - qty_total, 0)]],
+              })
+          if ubah_stok:
+            ws_katalog.batch_update(ubah_stok)
         st.session_state.struk_terakhir = {
             "waktu": waktu_wita,
             "pembeli": pembeli_final or "Pembeli Langsung",
@@ -1556,34 +1576,38 @@ Aturan penulisan:
     maks = 4 if foto_produk_asli is not None else 6
     if not is_single_mode and len(daftar_item_poster) > maks:
       st.warning(f"Poster hanya memuat {maks} dari {len(daftar_item_poster)} menu.")
-    byte_poster = buat_gambar_poster_story(
-        mode_single=is_single_mode,
-        daftar_item=daftar_item_poster,
-        foto_upload=foto_produk_asli,
-        warna_tema=warna_tema,
-        judul_poster=judul_poster,
-        catatan_promo=catatan_tambahan,
-    )
+    if st.button("🎨 Buat Poster", use_container_width=True):
+      st.session_state.poster = buat_gambar_poster_story(
+          mode_single=is_single_mode,
+          daftar_item=daftar_item_poster,
+          foto_upload=foto_produk_asli,
+          warna_tema=warna_tema,
+          judul_poster=judul_poster,
+          catatan_promo=catatan_tambahan,
+      )
 
-    nama_file_poster = (
-        f"Story_{pilihan_promo[0].replace(' ', '_')}.png"
-        if (is_single_mode and pilihan_promo)
-        else f"Story_Katalog_{NAMA_TOKO.replace(' ', '_')}.png"
-    )
+    byte_poster = st.session_state.get("poster")
+    if byte_poster:
+      st.caption("Jika pilihan diubah, tekan Buat Poster lagi.")
+      nama_file_poster = (
+          f"Story_{pilihan_promo[0].replace(' ', '_')}.png"
+          if (is_single_mode and pilihan_promo)
+          else f"Story_Katalog_{NAMA_TOKO.replace(' ', '_')}.png"
+      )
 
-    st.image(
-        byte_poster,
-        caption="Pratinjau Ukuran Layar HP (1080 x 1920 px)",
-        width=310,
-    )
-    st.download_button(
-        label="📥 Download Poster Story (.PNG)",
-        data=byte_poster,
-        file_name=nama_file_poster,
-        mime="image/png",
-        type="primary",
-        use_container_width=True,
-    )
+      st.image(
+          byte_poster,
+          caption="Pratinjau Ukuran Layar HP (1080 x 1920 px)",
+          width=310,
+      )
+      st.download_button(
+          label="📥 Download Poster Story (.PNG)",
+          data=byte_poster,
+          file_name=nama_file_poster,
+          mime="image/png",
+          type="primary",
+          use_container_width=True,
+      )
 
 with tab_tutup:
   st.subheader("💰 Tutup Kas Harian")
