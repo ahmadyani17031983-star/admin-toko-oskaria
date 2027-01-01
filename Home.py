@@ -19,6 +19,8 @@ NAMA_TOKO = "Oskaria f&b"
 ALAMAT_TOKO = "Jl. Poros Pare - Tanrutedong Sidrap"
 KONTAK_TOKO = "WA: 0851-7545-8884"
 st.title(f"🍓 {NAMA_TOKO}")
+if "pesan" in st.session_state:
+  st.success(st.session_state.pop("pesan"))
 
 try:
   client = gspread.service_account_from_dict(
@@ -29,6 +31,41 @@ try:
 except Exception as e:
   st.error(f"Gagal terhubung ke Google Sheets. Detail: {e}")
   st.stop()
+
+
+def ribuan(angka):
+  return f"{angka:,.0f}".replace(",", ".")
+
+
+def baca_rupiah(teks):
+  """'5.000' -> 5000. None jika formatnya tidak jelas."""
+  t = teks.strip().replace("Rp", "").replace(" ", "")
+  if not t:
+    return 0
+  if re.fullmatch(r"\d+|\d{1,3}(\.\d{3})+|\d{1,3}(,\d{3})+", t):
+    return int(t.replace(".", "").replace(",", ""))
+  return None
+
+
+def input_rupiah(wadah, label, value=0, key=None, di_form=False):
+  teks = wadah.text_input(
+      label, value=ribuan(value) if value else "", key=key, placeholder="0"
+  )
+  angka = baca_rupiah(teks)
+  if angka is None:
+    wadah.error("Tulis angka seperti 5.000 atau 150.000")
+    if not di_form:
+      st.stop()
+    return 0
+  if angka and not di_form:
+    wadah.caption(f"Terbaca: Rp {ribuan(angka)}")
+  return angka
+
+
+def tampil_ribuan(data, kolom):
+  return data.assign(
+      **{k: data[k].map(ribuan) for k in kolom if k in data.columns}
+  )
 
 
 def bersihkan_angka(kolom):
@@ -80,82 +117,88 @@ if not df_modal.empty and "Nominal" in df_modal.columns:
   df_modal["Nominal"] = bersihkan_angka(df_modal["Nominal"])
 
 
-def rapikan_sheet_otomatis(ws):
-  semua_baris = ws.get_all_values()
-  if len(semua_baris) <= 1:
-    return 0
-  header_standar = [
-      "Waktu",
-      "Pemesan",
-      "HP",
-      "Alamat",
-      "Pesanan",
-      "Ucapan",
-      "Kirim",
-      "Harga",
-      "Status",
-  ]
-  data_bersih = [header_standar]
-  for baris in semua_baris[1:]:
-    if not any(cell.strip() for cell in baris):
-      continue
-    if len(baris) >= 10:
-      waktu, pemesan, hp, alamat, pesanan = (
-          baris[0],
-          baris[1],
-          baris[2],
-          baris[3],
-          baris[4],
+ws_kas, df_kas = muat_atau_buat_sheet(
+    "Kas_Masuk", ["Waktu", "Keterangan", "Metode", "Jumlah"]
+)
+if not df_kas.empty:
+  df_kas["Jumlah"] = bersihkan_angka(df_kas["Jumlah"])
+
+
+def catat_kas(jumlah, metode, keterangan, ref=""):
+  """Catat uang yang benar-benar diterima, pada saat diterima."""
+  if jumlah > 0:
+    waktu = datetime.now(ZoneInfo("Asia/Makassar")).strftime("%Y-%m-%d %H:%M")
+    ws_kas.append_row([waktu, keterangan, metode, int(jumlah), ref])
+
+
+judul_kas = ws_kas.row_values(1)
+if "Ref" not in judul_kas:
+  if ws_kas.col_count <= len(judul_kas):
+    ws_kas.add_cols(1)
+  ws_kas.update_cell(1, len(judul_kas) + 1, "Ref")
+
+
+def id_baru():
+  return datetime.now(ZoneInfo("Asia/Makassar")).strftime("T%Y%m%d%H%M%S%f")
+
+
+def batalkan_efek(id_trx, stok_json):
+  """Kembalikan stok dan hapus catatan uang milik satu transaksi."""
+  stok = json.loads(stok_json) if stok_json else {}
+  for nama, qty in stok.items():
+    cocok = df_katalog[df_katalog["Nama_Produk"] == nama]
+    if not cocok.empty:
+      ws_katalog.update_cell(
+          int(cocok.iloc[0]["Baris_Sheet"]),
+          3,
+          int(cocok.iloc[0]["Stok_Harian"]) + int(qty),
       )
-      kol_f, kol_g, kol_h, kol_i, kol_j = [x.strip() for x in baris[5:10]]
-      if kol_i in ["Lunas", "DP", "Belum Bayar"] and re.sub(
-          r"[^\d]", "", kol_h
-      ):
-        ucapan, kirim, harga, status = (
-            kol_f,
-            kol_g,
-            re.sub(r"[^\d]", "", kol_h),
-            kol_i,
-        )
-      else:
-        if kol_f.isdigit() and int(kol_f) > 1 and f"({kol_f})" not in pesanan:
-          pesanan = f"{pesanan} ({kol_f})"
-        ucapan, kirim, harga = kol_g, kol_h, re.sub(r"[^\d]", "", kol_i)
-        status = kol_j if kol_j else "Lunas"
-    elif len(baris) == 9:
-      waktu, pemesan, hp, alamat, pesanan, ucapan, kirim = baris[:7]
-      harga = re.sub(r"[^\d]", "", baris[7])
-      status = baris[8] if baris[8] else "Lunas"
-    else:
+  semua = ws_kas.get_all_values()
+  kolom_ref = semua[0].index("Ref")
+  # hapus dari bawah agar nomor baris di atasnya tidak bergeser
+  for i in range(len(semua), 1, -1):
+    baris = semua[i - 1]
+    if len(baris) > kolom_ref and baris[kolom_ref] == id_trx:
+      ws_kas.delete_rows(i)
+
+
+def rapikan_sheet_otomatis(ws):
+  semua = ws.get_all_values()
+  if len(semua) <= 1:
+    return 0
+  standar = ["Waktu", "Pemesan", "HP", "Alamat", "Pesanan", "Ucapan",
+             "Kirim", "Harga", "Status"]
+  status_sah = ("Lunas", "DP", "Belum Bayar")
+  cap = datetime.now(ZoneInfo("Asia/Makassar")).strftime("%Y%m%d_%H%M%S")
+  ws.duplicate(new_sheet_name=f"Cadangan_{cap}")
+
+  lebar = max(len(semua[0]), 9)
+  header = semua[0] + [""] * (lebar - len(semua[0]))
+  header[:9] = standar
+  hasil = [header]
+  for asli in semua[1:]:
+    if not any(c.strip() for c in asli):
       continue
-
-    if pemesan.strip() == "Pembeli Langsung":
-      pemesan = ""
-    if hp.strip() == "-":
-      hp = ""
-    if alamat.strip().startswith("Toko ("):
-      kirim = alamat.strip().replace("Toko (", "Langsung (")
-      alamat = ""
-    if ucapan.strip() == "-":
-      ucapan = ""
-
-    data_bersih.append([
-        waktu,
-        pemesan,
-        hp,
-        alamat,
-        pesanan,
-        ucapan,
-        kirim,
-        int(harga) if harga else 0,
-        status,
-    ])
+    b = asli + [""] * (lebar - len(asli))
+    angka = lambda t: re.sub(r"[^\d]", "", t)
+    sudah_benar = b[8].strip() in status_sah and angka(b[7])
+    # format lama yang bergeser: kolom F berisi jumlah, status di kolom J
+    if not sudah_benar and lebar >= 10 and b[9].strip() in status_sah:
+      qty, pesanan = b[5].strip(), b[4]
+      if qty.isdigit() and int(qty) > 1 and f"({qty})" not in pesanan:
+        pesanan = f"{pesanan} ({qty})"
+      b[4:10] = [pesanan, b[6], b[7], angka(b[8]) or "0", b[9], ""]
+    elif sudah_benar:
+      b[7] = angka(b[7])
+    if b[2].strip() and b[2].strip() != "-":
+      b[2] = "'" + b[2].strip().lstrip("'")
+    hasil.append(b)
   ws.clear()
-  ws.update("A1", data_bersih, value_input_option="USER_ENTERED")
-  return len(data_bersih) - 1
+  ws.update(values=hasil, range_name="A1", value_input_option="USER_ENTERED")
+  return len(hasil) - 1
 
 
-def kurangi_stok_dari_teks(teks_pesanan, df_kat, ws_kat):
+def kurangi_stok_dari_teks(teks_pesanan, df_kat, ws_kat, terpotong):
   if df_kat.empty or not teks_pesanan:
     return []
   log_pengurangan, teks_lower = [], str(teks_pesanan).lower()
@@ -173,6 +216,7 @@ def kurangi_stok_dari_teks(teks_pesanan, df_kat, ws_kat):
       qty = int(p1.group(1)) if p1 else (int(p2.group(1)) if p2 else 1)
       stok_baru = max(int(row["Stok_Harian"]) - qty, 0)
       ws_kat.update_cell(int(row["Baris_Sheet"]), 3, stok_baru)
+      terpotong[nama_prod] = int(row["Stok_Harian"]) - stok_baru
       log_pengurangan.append(f"{nama_prod} (-{qty} pcs, sisa {stok_baru})")
       teks_lower = teks_lower.replace(nama_lower, "")
   return log_pengurangan
@@ -187,23 +231,23 @@ def tampilkan_struk_thermal_58mm(info_struk):
         f'<div style="margin-bottom:4px;"><div'
         f' style="font-weight:bold;">{it["nama"]}</div><div'
         f' style="display:flex;justify-content:space-between;"><span>{it["qty"]}'
-        f' x Rp {it["harga"]:,.0f}</span><span>Rp'
-        f' {it["subtotal"]:,.0f}</span></div></div>'
+        f' x Rp {ribuan(it["harga"])}</span><span>Rp'
+        f' {ribuan(it["subtotal"])}</span></div></div>'
     )
     teks_wa_items += (
-        f"- {it['nama']} ({it['qty']} x Rp {it['harga']:,.0f}) = Rp"
-        f" {it['subtotal']:,.0f}\n"
+        f"- {it['nama']} ({it['qty']} x Rp {ribuan(it['harga'])}) = Rp"
+        f" {ribuan(it['subtotal'])}\n"
     )
   blok_diskon_html = (
       f'<div class="row"><span>Subtotal</span><span>Rp'
-      f' {subtotal_asli:,.0f}</span></div><div'
+      f' {ribuan(subtotal_asli)}</span></div><div'
       f' class="row"><span>Diskon</span><span>-Rp'
-      f" {diskon:,.0f}</span></div>"
+      f" {ribuan(diskon)}</span></div>"
       if diskon > 0
       else ""
   )
   blok_diskon_wa = (
-      f"Subtotal: Rp {subtotal_asli:,.0f}\nDiskon  : -Rp {diskon:,.0f}\n"
+      f"Subtotal: Rp {ribuan(subtotal_asli)}\nDiskon  : -Rp {ribuan(diskon)}\n"
       if diskon > 0
       else ""
   )
@@ -212,12 +256,12 @@ def tampilkan_struk_thermal_58mm(info_struk):
       f" {info_struk['waktu']}\nPembeli: {info_struk['pembeli']}\nBayar :"
       f" {info_struk['metode']}"
       f" ({info_struk['status']})\n------------------------\n{teks_wa_items}------------------------\n{blok_diskon_wa}*TOTAL"
-      f" : Rp {info_struk['total']:,.0f}*\nDiterima: Rp"
-      f" {info_struk['tunai']:,.0f}\nKembali : Rp"
-      f" {info_struk['kembali']:,.0f}\n------------------------\nTerima kasih"
+      f" : Rp {ribuan(info_struk['total'])}*\nDiterima: Rp"
+      f" {ribuan(info_struk['tunai'])}\nKembali : Rp"
+      f" {ribuan(info_struk['kembali'])}\n------------------------\nTerima kasih"
       " atas kunjungan Anda!"
   )
-  link_wa = f"https://wa.me{urllib.parse.quote(pesan_wa)}"
+  link_wa = f"https://wa.me/?text={urllib.parse.quote(pesan_wa)}"
   data_json = json.dumps({
       "toko": NAMA_TOKO,
       "alamat": ALAMAT_TOKO,
@@ -228,17 +272,17 @@ def tampilkan_struk_thermal_58mm(info_struk):
       "items": [
           {
               "nama": x["nama"],
-              "detail": f"{x['qty']} x Rp {x['harga']:,.0f}",
-              "sub": f"Rp {x['subtotal']:,.0f}",
+              "detail": f"{x['qty']} x Rp {ribuan(x['harga'])}",
+              "sub": f"Rp {ribuan(x['subtotal'])}",
           }
           for x in info_struk["items"]
       ],
       "ada_diskon": diskon > 0,
-      "subtotal_asli": f"Rp {subtotal_asli:,.0f}",
-      "diskon": f"-Rp {diskon:,.0f}",
-      "total": f"Rp {info_struk['total']:,.0f}",
-      "tunai": f"Rp {info_struk['tunai']:,.0f}",
-      "kembali": f"Rp {info_struk['kembali']:,.0f}",
+      "subtotal_asli": f"Rp {ribuan(subtotal_asli)}",
+      "diskon": f"-Rp {ribuan(diskon)}",
+      "total": f"Rp {ribuan(info_struk['total'])}",
+      "tunai": f"Rp {ribuan(info_struk['tunai'])}",
+      "kembali": f"Rp {ribuan(info_struk['kembali'])}",
   })
   html_struk = f"""<!DOCTYPE html><html><head><style>
   @media print{{@page{{margin:0;size:58mm auto;}}body{{margin:0;padding:0;}}.no-print{{display:none !important;}}}}
@@ -253,9 +297,9 @@ def tampilkan_struk_thermal_58mm(info_struk):
   <div class="line"></div>
   <div style="font-size:10px;">Waktu : {info_struk['waktu']}</div><div style="font-size:10px;">Pembeli: {info_struk['pembeli']}</div><div style="font-size:10px;">Bayar : {info_struk['metode']} ({info_struk['status']})</div>
   <div class="line"></div>{baris_item_html}<div class="line"></div>{blok_diskon_html}
-  <div class="row bold" style="font-size:12px;"><span>TOTAL</span><span>Rp {info_struk['total']:,.0f}</span></div>
-  <div class="row"><span>Diterima</span><span>Rp {info_struk['tunai']:,.0f}</span></div>
-  <div class="row bold"><span>Kembali</span><span>Rp {info_struk['kembali']:,.0f}</span></div>
+  <div class="row bold" style="font-size:12px;"><span>TOTAL</span><span>Rp {ribuan(info_struk['total'])}</span></div>
+  <div class="row"><span>Diterima</span><span>Rp {ribuan(info_struk['tunai'])}</span></div>
+  <div class="row bold"><span>Kembali</span><span>Rp {ribuan(info_struk['kembali'])}</span></div>
   <div class="line"></div><div class="center" style="font-size:10px;margin-top:6px;">Terima Kasih Atas Kunjungan Anda!</div>
   <div class="no-print"><button class="btn btn-bt" onclick="cetakBluetooth()">🔵 Cetak Bluetooth (CP-58B)</button><div id="bt-status"></div><button class="btn btn-usb" onclick="window.print()">🖨️ Print Laptop / USB</button></div>
   <script>
@@ -294,6 +338,10 @@ def tampilkan_struk_thermal_58mm(info_struk):
     st.code(pesan_wa, language=None)
 
 
+def tanpa_emoji(teks):
+  return re.sub(r"[^\x20-\x7e\u00a0-\u024f\u2013-\u2022]", "", teks).strip()
+
+
 def buat_gambar_poster_story(
     mode_single, daftar_item, foto_upload, warna_tema, judul_poster, catatan_promo
 ):
@@ -318,6 +366,10 @@ def buat_gambar_poster_story(
         "#D97706",
         "#78350F",
     )
+
+  judul_poster = tanpa_emoji(judul_poster)
+  catatan_promo = tanpa_emoji(catatan_promo)
+  daftar_item = [(tanpa_emoji(n), h, q) for n, h, q in daftar_item]
 
   img = Image.new("RGB", (1080, 1920), color=bg_color)
   draw = ImageDraw.Draw(img)
@@ -370,7 +422,7 @@ def buat_gambar_poster_story(
       )
       draw.text(
           (230, 790),
-          "📸 Upload Foto Produk di Sebelah Kiri",
+          "Upload Foto Produk di Sebelah Kiri",
           fill=accent_color,
           font=font_harga,
       )
@@ -432,6 +484,15 @@ def buat_gambar_poster_story(
           font=font_harga,
       )
 
+  if not (mode_single and daftar_item):
+    sisa_menu = len(daftar_item) - (4 if foto_upload is not None else 6)
+    bawah = [f"+{sisa_menu} menu lainnya"] if sisa_menu > 0 else []
+    if catatan_promo:
+      bawah.append(catatan_promo)
+    draw.text(
+        (70, 1628), "  |  ".join(bawah)[:48], fill=text_main, font=font_harga
+    )
+
   draw.rectangle((0, 1680, 1080, 1920), fill=accent_color)
   draw.text(
       (70, 1725),
@@ -455,16 +516,32 @@ if "struk_terakhir" not in st.session_state:
 
 records = sheet.get_all_records()
 df = pd.DataFrame(records) if records else pd.DataFrame()
+judul = sheet.row_values(1)
+if not judul:
+  judul = ["Waktu", "Pemesan", "HP", "Alamat", "Pesanan", "Ucapan", "Kirim",
+           "Harga", "Status", "Dibayar", "ID", "Stok_Potong"]
+  sheet.append_row(judul)
+for kolom_baru in ("Dibayar", "ID", "Stok_Potong"):
+  if kolom_baru not in judul:
+    if sheet.col_count <= len(judul):
+      sheet.add_cols(1)
+    sheet.update_cell(1, len(judul) + 1, kolom_baru)
+    judul.append(kolom_baru)
 if not df.empty and "Harga" in df.columns:
   df["Harga"] = bersihkan_angka(df["Harga"])
+  # data lama belum punya isi Dibayar: Lunas dianggap penuh, lainnya 0
+  lama = df["Harga"].where(df["Status"] == "Lunas", 0)
+  isi = df["Dibayar"] if "Dibayar" in df.columns else pd.Series("", index=df.index)
+  df["Dibayar"] = bersihkan_angka(isi).where(isi.astype(str).str.strip() != "", lama)
   df["Baris_Sheet"] = df.index + 2
 
-tab_pos, tab_wa, tab_katalog, tab_statistik, tab_promo = st.tabs((
+tab_pos, tab_wa, tab_katalog, tab_statistik, tab_promo, tab_tutup = st.tabs((
     "⚡ 1. Kasir & Struk 58mm",
     "📝 2. Order WA, Riwayat & Hapus",
     "📦 3. Katalog, Stok & Modal",
     "📊 4. Statistik, Laba & Export",
     "📲 5. Buat Story WA & Claude AI",
+    "💰 6. Tutup Kas Harian",
 ))
 
 with tab_pos:
@@ -490,13 +567,14 @@ with tab_pos:
       st.caption(f"Sisa stok hari ini: **{stok_tersedia} pcs**")
     c_qty, c_hrg = st.columns(2)
     qty_item = c_qty.number_input("Jumlah (Qty):", min_value=1, value=1, step=1)
-    hrg_item = c_hrg.number_input(
-        "Harga Satuan (Rp):", min_value=0, value=harga_default, step=5000
-    )
+    hrg_item = input_rupiah(c_hrg, "Harga Satuan (Rp):", value=harga_default)
     if st.button("➕ Tambah ke Keranjang", use_container_width=True):
       if not nama_item.strip() or hrg_item <= 0:
         st.warning("Nama produk dan harga wajib diisi.")
-      elif stok_tersedia is not None and qty_item > stok_tersedia:
+      elif stok_tersedia is not None and qty_item + sum(
+          x["qty"] for x in st.session_state.keranjang_kasir
+          if x["nama"] == nama_item
+      ) > stok_tersedia:
         st.error(f"Stok tidak cukup! Sisa stok {nama_item}: {stok_tersedia}.")
       else:
         st.session_state.keranjang_kasir.append({
@@ -509,7 +587,10 @@ with tab_pos:
     if st.session_state.keranjang_kasir:
       st.markdown("#### 🧾 Daftar Belanja Saat Ini")
       st.dataframe(
-          pd.DataFrame(st.session_state.keranjang_kasir).rename(
+          tampil_ribuan(
+              pd.DataFrame(st.session_state.keranjang_kasir),
+              ["harga", "subtotal"],
+          ).rename(
               columns={
                   "nama": "Produk",
                   "qty": "Qty",
@@ -526,19 +607,16 @@ with tab_pos:
       subtotal_belanja = sum(
           x["subtotal"] for x in st.session_state.keranjang_kasir
       )
-      diskon_rp = st.number_input(
-          "🏷️ Diskon / Potongan Harga (Rp):",
-          min_value=0,
-          max_value=int(subtotal_belanja),
-          value=0,
-          step=5000,
-      )
-      total_belanja = max(subtotal_belanja - diskon_rp, 0)
+      diskon_rp = input_rupiah(st, "🏷️ Diskon / Potongan Harga (Rp):", value=0)
+      if diskon_rp > subtotal_belanja:
+        st.warning("Diskon melebihi subtotal, jadi dibatasi.")
+        diskon_rp = subtotal_belanja
+      total_belanja = subtotal_belanja - diskon_rp
       if diskon_rp > 0:
         st.caption(
-            f"Subtotal: Rp {subtotal_belanja:,.0f} | Diskon: -Rp {diskon_rp:,.0f}"
+            f"Subtotal: Rp {ribuan(subtotal_belanja)} | Diskon: -Rp {ribuan(diskon_rp)}"
         )
-      st.success(f"### TOTAL BELANJA: Rp {total_belanja:,.0f}")
+      st.success(f"### TOTAL BELANJA: Rp {ribuan(total_belanja)}")
       c_byr1, c_byr2 = st.columns(2)
       nama_pembeli = c_byr1.text_input(
           "Nama Pembeli (Opsional):", placeholder="Kosongkan jika umum"
@@ -547,21 +625,15 @@ with tab_pos:
           "Metode Bayar:", ("Tunai (Cash)", "Transfer / QRIS", "DP / Hutang")
       )
       if metode_bayar == "Tunai (Cash)":
-        uang_diterima = st.number_input(
-            "Uang Diterima (Rp):",
-            min_value=0,
-            value=int(total_belanja),
-            step=5000,
-        )
+        uang_diterima = input_rupiah(st, "Uang Diterima (Rp):", value=int(total_belanja))
         kembalian = max(uang_diterima - total_belanja, 0)
         status_bayar = "Lunas" if uang_diterima >= total_belanja else "DP"
-        st.info(f"💵 **Uang Kembalian: Rp {kembalian:,.0f}**")
+        st.info(f"💵 **Uang Kembalian: Rp {ribuan(kembalian)}**")
       elif metode_bayar == "Transfer / QRIS":
         uang_diterima, kembalian, status_bayar = total_belanja, 0, "Lunas"
       else:
-        uang_diterima = st.number_input(
-            "Uang DP Diterima (Rp):", min_value=0, value=0, step=5000
-        )
+        uang_diterima = input_rupiah(st, "Uang DP Diterima (Rp):", value=0)
+        cara_dp = st.selectbox("DP dibayar lewat:", ("Tunai", "Transfer / QRIS"))
         kembalian = 0
         status_bayar = "DP" if uang_diterima > 0 else "Belum Bayar"
       if st.button(
@@ -575,42 +647,57 @@ with tab_pos:
         ringkasan_item = ", ".join(
             f"{x['nama']} ({x['qty']})"
             for x in st.session_state.keranjang_kasir
-        ) + (f" [Diskon Rp {diskon_rp:,.0f}]" if diskon_rp > 0 else "")
+        ) + (f" [Diskon Rp {ribuan(diskon_rp)}]" if diskon_rp > 0 else "")
         pembeli_final = nama_pembeli.strip()
-        if not sheet.row_values(1):
-          sheet.append_row([
-              "Waktu",
-              "Pemesan",
-              "HP",
-              "Alamat",
-              "Pesanan",
-              "Ucapan",
-              "Kirim",
-              "Harga",
-              "Status",
-          ])
+        id_trx = id_baru()
+        stok_potong = {}
+        for x in st.session_state.keranjang_kasir:
+          cocok = df_katalog[df_katalog["Nama_Produk"] == x["nama"]] if not df_katalog.empty else df_katalog
+          if not cocok.empty:
+            stok_potong[x["nama"]] = min(
+                stok_potong.get(x["nama"], 0) + x["qty"],
+                int(cocok.iloc[0]["Stok_Harian"]),
+            )
+        data_kasir = {
+            "Waktu": waktu_wita,
+            "Pemesan": pembeli_final,
+            "Pesanan": ringkasan_item,
+            "Kirim": f"Langsung ({metode_bayar})",
+            "Harga": total_belanja,
+            "Status": status_bayar,
+            "Dibayar": min(uang_diterima, total_belanja),
+            "ID": id_trx,
+            "Stok_Potong": json.dumps(stok_potong),
+        }
         sheet.append_row(
-            [
-                waktu_wita,
-                pembeli_final,
-                "",
-                "",
-                ringkasan_item,
-                "",
-                f"Langsung ({metode_bayar})",
-                total_belanja,
-                status_bayar,
-            ],
+            [data_kasir.get(k, "") for k in judul],
             value_input_option="USER_ENTERED",
         )
+        if metode_bayar == "Tunai (Cash)":
+          cara_kas = "Tunai"
+        elif metode_bayar == "Transfer / QRIS":
+          cara_kas = "Transfer / QRIS"
+        else:
+          cara_kas = cara_dp
+        catat_kas(
+            min(uang_diterima, total_belanja),
+            cara_kas,
+            f"Kasir: {pembeli_final or 'Umum'} - {ringkasan_item}",
+            id_trx,
+        )
         if not df_katalog.empty:
+          jumlah_per_produk = {}
           for x in st.session_state.keranjang_kasir:
-            cocok = df_katalog[df_katalog["Nama_Produk"] == x["nama"]]
+            jumlah_per_produk[x["nama"]] = (
+                jumlah_per_produk.get(x["nama"], 0) + x["qty"]
+            )
+          for nama_produk, qty_total in jumlah_per_produk.items():
+            cocok = df_katalog[df_katalog["Nama_Produk"] == nama_produk]
             if not cocok.empty:
               ws_katalog.update_cell(
                   int(cocok.iloc[0]["Baris_Sheet"]),
                   3,
-                  max(int(cocok.iloc[0]["Stok_Harian"]) - x["qty"], 0),
+                  max(int(cocok.iloc[0]["Stok_Harian"]) - qty_total, 0),
               )
         st.session_state.struk_terakhir = {
             "waktu": waktu_wita,
@@ -625,7 +712,7 @@ with tab_pos:
             "kembali": kembalian,
         }
         st.session_state.keranjang_kasir = []
-        st.success("✅ Transaksi berhasil disimpan & stok diperbarui!")
+        st.session_state.pesan = ("✅ Transaksi berhasil disimpan & stok diperbarui!")
         st.rerun()
   with col_pos_kanan:
     st.subheader("🖨️ Struk Nota Siap Cetak (58mm)")
@@ -646,8 +733,10 @@ with tab_wa:
             " Besok jam 10\nPembayaran : tf"
         ),
     )
-    harga = st.number_input("Total Harga (Rp)", min_value=0, step=5000)
+    harga = input_rupiah(st, "Total Harga (Rp)")
     status = st.selectbox("Status Bayar", ("Belum Bayar", "DP", "Lunas"))
+    diterima_wa = input_rupiah(st, "Uang yang SUDAH diterima sekarang (Rp)")
+    cara_wa = st.selectbox("Diterima lewat:", ("Transfer / QRIS", "Tunai"))
     auto_potong_stok = st.checkbox(
         "Otomatis kurangi stok katalog sesuai Jenis order", value=True
     )
@@ -655,6 +744,8 @@ with tab_wa:
     if st.button("💾 Simpan Pesanan WA", type="primary", use_container_width=True):
       if not teks_wa.strip():
         st.warning("Silakan tempel format pesanan WA terlebih dahulu.")
+      elif status == "Lunas" and diterima_wa < harga:
+        st.error("Status Lunas, tetapi uang diterima kurang dari total harga.")
       else:
         waktu_wita = datetime.now(ZoneInfo("Asia/Makassar")).strftime(
             "%Y-%m-%d %H:%M"
@@ -669,6 +760,7 @@ with tab_wa:
             "Kirim": "",
             "Harga": harga,
             "Status": status,
+            "Dibayar": diterima_wa,
         }
         metode_wa = ""
         for b in teks_wa.strip().split("\n"):
@@ -678,20 +770,22 @@ with tab_wa:
           if ":" in baris_bersih:
             k, v = baris_bersih.split(":", 1)
             k, v = k.lower().strip(), v.strip()
-            if "nama" in k or "pemesan" in k:
-              data["Pemesan"] = v
-            elif "hp" in k or "penerima" in k or "telp" in k:
-              data["HP"] = f"'{v}"
+            if "ucapan" in k:
+              data["Ucapan"] = v
             elif "alamat" in k:
               data["Alamat"] = v
-            elif "jenis" in k or "order" in k or "pesanan" in k:
+            elif "pemesan" in k or ("nama" in k and not data["Pemesan"]):
+              data["Pemesan"] = v
+            elif "hp" in k or "telp" in k or ("penerima" in k and "nama" not in k):
+              data["HP"] = f"'{v}"
+            elif "jenis" in k or "pesanan" in k:
               data["Pesanan"] = v
-            elif "ucapan" in k:
-              data["Ucapan"] = v
             elif "jam" in k or "tgl" in k or "pengambilan" in k or "kirim" in k:
               data["Kirim"] = v
-            elif "pembayaran" in k or "bayar" in k:
+            elif "bayar" in k:
               metode_wa = v
+            elif "order" in k:
+              data["Pesanan"] = v
 
         if metode_wa:
           data["Kirim"] = (
@@ -699,20 +793,29 @@ with tab_wa:
               if data["Kirim"]
               else metode_wa
           )
-        if not sheet.row_values(1):
-          sheet.append_row(list(data.keys()))
-        sheet.append_row(
-            list(data.values()), value_input_option="USER_ENTERED"
-        )
-
+        id_trx = id_baru()
+        stok_potong = {}
         info_stok_msg = ""
         if auto_potong_stok and data["Pesanan"]:
           hasil_potong = kurangi_stok_dari_teks(
-              data["Pesanan"], df_katalog, ws_katalog
+              data["Pesanan"], df_katalog, ws_katalog, stok_potong
           )
           if hasil_potong:
             info_stok_msg = " | Stok terpotong: " + ", ".join(hasil_potong)
-        st.success(f"✅ Pesanan WA berhasil disimpan!{info_stok_msg}")
+        data["ID"] = id_trx
+        data["Stok_Potong"] = json.dumps(stok_potong)
+        sheet.append_row(
+            [data.get(k, "") for k in judul],
+            value_input_option="USER_ENTERED",
+        )
+        catat_kas(
+            diterima_wa,
+            cara_wa,
+            f"Order WA: {data['Pemesan'] or 'Umum'} - {data['Pesanan']}",
+            id_trx,
+        )
+
+        st.session_state.pesan = (f"✅ Pesanan WA berhasil disimpan!{info_stok_msg}")
         st.rerun()
 
     if not df.empty and "Status" in df.columns:
@@ -748,10 +851,32 @@ with tab_wa:
             ("Lunas", "DP", "Belum Bayar"),
             key="upd_st",
         )
+        sisa = max(int(row_terpilih["Harga"] - row_terpilih["Dibayar"]), 0)
+        ke = st.session_state.get("hapus_ke", 0)
+        terima_upd = input_rupiah(
+            st,
+            "Uang yang diterima saat ini (Rp), isi 0 jika tidak ada:",
+            value=sisa if status_baru == "Lunas" else 0,
+            key=f"upd_uang_{ke}_{no_baris}_{status_baru}",
+        )
+        cara_upd = st.selectbox(
+            "Diterima lewat:", ("Tunai", "Transfer / QRIS"), key="upd_cara"
+        )
         if st.button("✅ Simpan Perubahan Status", use_container_width=True):
           kolom_status_idx = list(df.columns).index("Status") + 1
           sheet.update_cell(no_baris, kolom_status_idx, status_baru)
-          st.success(
+          dibayar = row_terpilih["Dibayar"] + terima_upd
+          if status_baru == "Lunas":
+            dibayar = row_terpilih["Harga"]
+          sheet.update_cell(no_baris, judul.index("Dibayar") + 1, int(dibayar))
+          catat_kas(
+              terima_upd,
+              cara_upd,
+              f"Pembayaran: {row_terpilih['Pemesan'] or 'Umum'}"
+              f" - {row_terpilih['Pesanan']}",
+              str(row_terpilih.get("ID", "")),
+          )
+          st.session_state.pesan = (
               f"Status {row_terpilih['Pemesan'] or 'Umum'} diubah ke"
               f" {status_baru}!"
           )
@@ -761,11 +886,11 @@ with tab_wa:
             "Yakin ingin menghapus transaksi"
             f" **{row_terpilih['Pemesan'] or 'Umum'}**"
             f" ({row_terpilih['Pesanan']}) senilai **Rp"
-            f" {float(row_terpilih['Harga']):,.0f}**?"
+            f" {ribuan(float(row_terpilih['Harga']))}**?"
         )
         konfirmasi_hapus = st.checkbox(
             "Ya, saya yakin transaksi ini salah input dan ingin dihapus",
-            key="chk_del_trx",
+            key=f"chk_del_{st.session_state.get('hapus_ke', 0)}_{no_baris}",
         )
         if st.button(
             "🗑️ Hapus Permanen dari Google Sheets",
@@ -773,8 +898,13 @@ with tab_wa:
             use_container_width=True,
             disabled=not konfirmasi_hapus,
         ):
+          id_hapus = str(row_terpilih.get("ID", "")).strip()
           sheet.delete_rows(no_baris)
-          st.success("Transaksi berhasil dihapus!")
+          if id_hapus:
+            batalkan_efek(id_hapus, str(row_terpilih.get("Stok_Potong", "")))
+          st.session_state.hapus_ke = st.session_state.get("hapus_ke", 0) + 1
+          st.session_state.pesan = ("Transaksi dihapus, stok dan catatan uang dikembalikan." if id_hapus
+              else "Transaksi lama dihapus. Cek stok dan Tutup Kas secara manual.")
           st.rerun()
 
   with col2:
@@ -786,9 +916,9 @@ with tab_wa:
           default=("Lunas", "DP", "Belum Bayar"),
       )
       df_tampil = df[df["Status"].isin(filter_st)].drop(
-          columns=["Baris_Sheet", "Label_Pilih"], errors="ignore"
+          columns=["Baris_Sheet", "Label_Pilih", "ID", "Stok_Potong"], errors="ignore"
       )
-      st.dataframe(df_tampil.iloc[::-1], use_container_width=True, hide_index=True)
+      st.dataframe(tampil_ribuan(df_tampil, ["Harga"]).iloc[::-1], use_container_width=True, hide_index=True)
 
       st.markdown("---")
       st.subheader("🖨️ Cetak Struk Ulang dari Riwayat")
@@ -809,6 +939,9 @@ with tab_wa:
         )
         items_reprint = []
         teks_pesanan_raw = str(row_cetak.get("Pesanan", "Pesanan"))
+        m_diskon = re.search(r"\[Diskon Rp ([\d.,]+)\]", teks_pesanan_raw)
+        diskon_cetak = int(re.sub(r"\D", "", m_diskon[1])) if m_diskon else 0
+        teks_pesanan_raw = re.sub(r"\s*\[Diskon.*?\]", "", teks_pesanan_raw)
         potongan_item = [
             p.strip() for p in teks_pesanan_raw.split(",") if p.strip()
         ]
@@ -858,10 +991,10 @@ with tab_wa:
             "metode": metode_bersih,
             "status": str(row_cetak.get("Status", "Lunas")),
             "items": items_reprint,
-            "subtotal_asli": total_cetak,
-            "diskon": 0,
+            "subtotal_asli": total_cetak + diskon_cetak,
+            "diskon": diskon_cetak,
             "total": total_cetak,
-            "tunai": total_cetak if row_cetak.get("Status") == "Lunas" else 0,
+            "tunai": int(row_cetak["Dibayar"]),
             "kembali": 0,
         })
     else:
@@ -878,7 +1011,7 @@ with tab_katalog:
     with sub_tambah:
       with st.form("form_tambah_produk", clear_on_submit=True):
         p_nama = st.text_input("Nama Produk Baru:")
-        p_harga = st.number_input("Harga Jual (Rp):", min_value=0, step=5000)
+        p_harga = input_rupiah(st, "Harga Jual (Rp):", di_form=True)
         p_stok = st.number_input(
             "Stok Awal Hari Ini (pcs):", min_value=0, value=10, step=1
         )
@@ -890,7 +1023,7 @@ with tab_katalog:
                 [p_nama.strip(), int(p_harga), int(p_stok)],
                 value_input_option="USER_ENTERED",
             )
-            st.success(f"Produk '{p_nama}' ditambahkan!")
+            st.session_state.pesan = (f"Produk '{p_nama}' ditambahkan!")
             st.rerun()
           else:
             st.warning("Nama produk dan harga wajib diisi.")
@@ -911,12 +1044,7 @@ with tab_katalog:
             "Ubah Nama Produk:", value=str(row_edit["Nama_Produk"])
         )
         c_ed1, c_ed2 = st.columns(2)
-        edit_harga = c_ed1.number_input(
-            "Ubah Harga Jual (Rp):",
-            min_value=0,
-            value=int(row_edit["Harga_Satuan"]),
-            step=5000,
-        )
+        edit_harga = input_rupiah(c_ed1, "Ubah Harga Jual (Rp):", value=int(row_edit["Harga_Satuan"]))
         edit_stok = c_ed2.number_input(
             "Ubah Stok Harian (pcs):",
             min_value=0,
@@ -930,18 +1058,18 @@ with tab_katalog:
         ):
           if edit_nama.strip() and edit_harga > 0:
             ws_katalog.update(
-                f"A{baris_edit}:C{baris_edit}",
-                [[edit_nama.strip(), int(edit_harga), int(edit_stok)]],
+                range_name=f"A{baris_edit}:C{baris_edit}",
+                values=[[edit_nama.strip(), int(edit_harga), int(edit_stok)]],
                 value_input_option="USER_ENTERED",
             )
-            st.success(f"Produk '{edit_nama}' berhasil diperbarui!")
+            st.session_state.pesan = (f"Produk '{edit_nama}' berhasil diperbarui!")
             st.rerun()
           else:
             st.warning("Nama produk dan harga tidak boleh kosong.")
 
         if c_btn_ed2.button("🗑️ Hapus Produk Ini", use_container_width=True):
           ws_katalog.delete_rows(baris_edit)
-          st.success(f"Produk '{pilih_edit_prod}' berhasil dihapus!")
+          st.session_state.pesan = (f"Produk '{pilih_edit_prod}' berhasil dihapus!")
           st.rerun()
       else:
         st.info("Katalog masih kosong.")
@@ -966,11 +1094,11 @@ with tab_katalog:
           jumlah_baris = len(df_katalog)
           nilai_baru = [[int(stok_massal)] for _ in range(jumlah_baris)]
           ws_katalog.update(
-              f"C2:C{jumlah_baris + 1}",
-              nilai_baru,
+              range_name=f"C2:C{jumlah_baris + 1}",
+              values=nilai_baru,
               value_input_option="USER_ENTERED",
           )
-          st.success(
+          st.session_state.pesan = (
               f"✅ Berhasil! Stok seluruh ({jumlah_baris}) produk diatur ulang"
               f" menjadi {stok_massal} pcs."
           )
@@ -981,7 +1109,9 @@ with tab_katalog:
     if not df_katalog.empty:
       st.markdown("**📋 Daftar Produk Aktif**")
       st.dataframe(
-          df_katalog.drop(columns=["Baris_Sheet"], errors="ignore"),
+          tampil_ribuan(df_katalog, ["Harga_Satuan"]).drop(
+              columns=["Baris_Sheet"], errors="ignore"
+          ),
           use_container_width=True,
           hide_index=True,
       )
@@ -996,7 +1126,7 @@ with tab_katalog:
           "Kategori:",
           ("Bahan Baku", "Kemasan / Parcel", "Ongkir / Kurir", "Lainnya"),
       )
-      m_nom = st.number_input("Nominal Keluar (Rp):", min_value=0, step=5000)
+      m_nom = input_rupiah(st, "Nominal Keluar (Rp):", di_form=True)
       if st.form_submit_button(
           "💾 Catat Pengeluaran Modal", use_container_width=True
       ):
@@ -1008,13 +1138,13 @@ with tab_katalog:
               [waktu_wita, m_ket.strip(), m_kat, int(m_nom)],
               value_input_option="USER_ENTERED",
           )
-          st.success("Pengeluaran modal berhasil dicatat!")
+          st.session_state.pesan = ("Pengeluaran modal berhasil dicatat!")
           st.rerun()
         else:
           st.warning("Keterangan dan nominal wajib diisi.")
 
     if not df_modal.empty:
-      st.dataframe(df_modal.iloc[::-1], use_container_width=True, hide_index=True)
+      st.dataframe(tampil_ribuan(df_modal, ["Nominal"]).iloc[::-1], use_container_width=True, hide_index=True)
 with tab_statistik:
   st.subheader("📊 Statistik Penjualan & Laba Bersih")
   with st.expander(
@@ -1022,11 +1152,12 @@ with tab_statistik:
   ):
     st.caption(
         "Klik tombol ini sekali untuk merapikan kolom Google Sheets agar"
-        " seluruh omzet dan struktur kolom sesuai header."
+        " seluruh omzet dan struktur kolom sesuai header. Cadangan sheet"
+        " dibuat otomatis lebih dulu."
     )
     if st.button("🔧 Rapikan & Sinkronkan Data Sekarang", type="primary"):
       jml = rapikan_sheet_otomatis(sheet)
-      st.success(
+      st.session_state.pesan = (
           f"✅ Selesai! {jml} transaksi berhasil dirapikan. Omzet & kolom"
           " sudah diperbarui."
       )
@@ -1057,8 +1188,8 @@ with tab_statistik:
       mulai_tgl, sampai_tgl = tgl_min, tgl_max
 
     total_omzet = float(df_stat["Harga"].sum())
-    omzet_lunas = float(df_stat[df_stat["Status"] == "Lunas"]["Harga"].sum())
-    piutang_dp = float(df_stat[df_stat["Status"] != "Lunas"]["Harga"].sum())
+    omzet_lunas = float(df_stat["Dibayar"].sum())
+    piutang_dp = float((df_stat["Harga"] - df_stat["Dibayar"]).clip(lower=0).sum())
 
     total_modal = 0.0
     df_mod_stat = pd.DataFrame()
@@ -1078,18 +1209,19 @@ with tab_statistik:
 
     m1, m2, m3, m4, m5 = st.columns(5)
     m1.metric("Total Order", f"{len(df_stat)} Transaksi")
-    m2.metric("Total Omzet", f"Rp {total_omzet:,.0f}")
-    m3.metric("Kas Masuk (Lunas)", f"Rp {omzet_lunas:,.0f}")
-    m4.metric("Belanja Modal", f"Rp {total_modal:,.0f}")
-    m5.metric("Keuntungan Bersih", f"Rp {laba_bersih:,.0f}")
+    m2.metric("Total Omzet", f"Rp {ribuan(total_omzet)}")
+    m3.metric("Sudah Dibayar", f"Rp {ribuan(omzet_lunas)}")
+    m4.metric("Belanja Modal", f"Rp {ribuan(total_modal)}")
+    m5.metric("Keuntungan Bersih", f"Rp {ribuan(laba_bersih)}")
 
     if piutang_dp > 0:
       st.warning(
-          f"⏳ Masih ada tagihan DP / Belum Bayar sebesar **Rp {piutang_dp:,.0f}**."
+          f"⏳ Masih ada tagihan DP / Belum Bayar sebesar **Rp {ribuan(piutang_dp)}**."
       )
 
     df_export_jual = df_stat.drop(
-        columns=["Baris_Sheet", "Label_Pilih", "Tanggal"], errors="ignore"
+        columns=["Baris_Sheet", "Label_Pilih", "Tanggal", "ID", "Stok_Potong"],
+        errors="ignore"
     )
     df_export_modal = (
         df_mod_stat.drop(columns=["Tanggal"], errors="ignore")
@@ -1156,6 +1288,8 @@ with tab_statistik:
       fig_harian.update_traces(
           texttemplate="Rp %{text:,.0f}", textposition="outside"
       )
+      fig_harian.update_layout(separators=",.")
+      fig_harian.update_layout(separators=",.")
       st.plotly_chart(fig_harian, use_container_width=True)
 
     with g2:
@@ -1214,7 +1348,7 @@ with tab_statistik:
             .head(10)
         )
         df_produk["Total_Nilai"] = df_produk["Total_Nilai"].apply(
-            lambda x: f"Rp {x:,.0f}"
+            lambda x: f"Rp {ribuan(x)}"
         )
         st.dataframe(df_produk, use_container_width=True, hide_index=True)
       else:
@@ -1271,9 +1405,9 @@ with tab_promo:
         hrg_p = int(row_p["Harga_Satuan"])
         stk_p = int(row_p["Stok_Harian"])
         rincian_menu_teks += (
-            f"- {nama_p}: Rp {hrg_p:,.0f} (Sisa stok: {stk_p} pcs)\n"
+            f"- {nama_p}: Rp {ribuan(hrg_p)} (Sisa stok: {stk_p} pcs)\n"
         )
-        daftar_item_poster.append((nama_p, f"Rp {hrg_p:,.0f}", stk_p))
+        daftar_item_poster.append((nama_p, f"Rp {ribuan(hrg_p)}", stk_p))
     else:
       pilihan_promo = []
       st.warning("Katalog produk masih kosong. Tambahkan produk di Tab 3.")
@@ -1359,6 +1493,9 @@ Aturan penulisan:
 
   with col_pr2:
     st.markdown("#### 3️⃣ Hasil Poster Siap Upload WA Story")
+    maks = 4 if foto_produk_asli is not None else 6
+    if not is_single_mode and len(daftar_item_poster) > maks:
+      st.warning(f"Poster hanya memuat {maks} dari {len(daftar_item_poster)} menu.")
     byte_poster = buat_gambar_poster_story(
         mode_single=is_single_mode,
         daftar_item=daftar_item_poster,
@@ -1387,3 +1524,56 @@ Aturan penulisan:
         type="primary",
         use_container_width=True,
     )
+
+with tab_tutup:
+  st.subheader("💰 Tutup Kas Harian")
+  hari_ini = datetime.now(ZoneInfo("Asia/Makassar")).date()
+  tgl = st.date_input("Tanggal:", value=hari_ini, key="tgl_tutup")
+
+  kas_hari = df_kas[df_kas["Waktu"].astype(str).str.startswith(str(tgl))]
+  total_masuk = kas_hari["Jumlah"].sum()
+  tunai = kas_hari.loc[kas_hari["Metode"] == "Tunai", "Jumlah"].sum()
+  transfer = kas_hari.loc[kas_hari["Metode"] == "Transfer / QRIS", "Jumlah"].sum()
+
+  belanja = 0
+  if not df_modal.empty:
+    tgl_modal = pd.to_datetime(
+        df_modal["Waktu"], format="mixed", errors="coerce"
+    ).dt.date
+    belanja = df_modal.loc[tgl_modal == tgl, "Nominal"].sum()
+
+  st.metric("Total Uang Masuk", f"Rp {ribuan(total_masuk)}")
+  k1, k2 = st.columns(2)
+  k1.metric("Tunai", f"Rp {ribuan(tunai)}")
+  k2.metric("Transfer / QRIS", f"Rp {ribuan(transfer)}")
+  k3, k4 = st.columns(2)
+  k3.metric("Belanja Modal", f"Rp {ribuan(belanja)}")
+  k4.metric("Masuk dikurangi Belanja", f"Rp {ribuan(total_masuk - belanja)}")
+
+  if kas_hari.empty:
+    st.info("Belum ada uang masuk pada tanggal ini.")
+  else:
+    st.dataframe(tampil_ribuan(kas_hari, ["Jumlah"]).drop(columns=["Ref"], errors="ignore"), use_container_width=True, hide_index=True)
+
+  with st.form("form_kas_manual", clear_on_submit=True):
+    st.markdown("**➕ Tambah Pemasukan Manual**")
+    ket_manual = st.text_input("Keterangan:")
+    cara_manual = st.selectbox("Diterima lewat:", ("Tunai", "Transfer / QRIS"))
+    jml_manual = input_rupiah(st, "Jumlah (Rp):", di_form=True)
+    if st.form_submit_button("Simpan Pemasukan"):
+      if ket_manual.strip() and jml_manual > 0:
+        catat_kas(jml_manual, cara_manual, ket_manual.strip())
+        st.rerun()
+      else:
+        st.warning("Keterangan dan jumlah wajib diisi.")
+
+  if not kas_hari.empty:
+    with st.expander("🗑️ Hapus catatan uang masuk yang salah"):
+      pilihan = {
+          f"Baris {i + 2} | {r['Keterangan']} | Rp {ribuan(r['Jumlah'])}": i + 2
+          for i, r in kas_hari.iterrows()
+      }
+      label = st.selectbox("Pilih catatan:", list(pilihan), key="hapus_kas")
+      if st.button("Hapus Catatan Ini"):
+        ws_kas.delete_rows(pilihan[label])
+        st.rerun()
