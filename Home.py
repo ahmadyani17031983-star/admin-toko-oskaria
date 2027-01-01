@@ -2,6 +2,7 @@ from datetime import datetime
 import io
 import json
 import re
+import time
 import urllib.parse
 from zoneinfo import ZoneInfo
 import gspread
@@ -22,12 +23,65 @@ st.title(f"🍓 {NAMA_TOKO}")
 if "pesan" in st.session_state:
   st.success(st.session_state.pop("pesan"))
 
-try:
+@st.cache_resource(show_spinner=False)
+def buka_spreadsheet():
   client = gspread.service_account_from_dict(
       dict(st.secrets["gcp_service_account"])
   )
-  spreadsheet = client.open("Rekap_Pesanan_Toko")
-  sheet = spreadsheet.sheet1
+  return client.open("Rekap_Pesanan_Toko")
+
+
+@st.cache_data(ttl=30, show_spinner=False)
+def baca_sheet(_ws, id_ws, metode, *args):
+  """Baca Google Sheets dengan cache 30 detik, coba ulang jika sibuk."""
+  for percobaan in range(4):
+    try:
+      return getattr(_ws, metode)(*args)
+    except gspread.exceptions.APIError as e:
+      kode = e.response.status_code
+      if kode not in (429, 500, 502, 503) or percobaan == 3:
+        st.error(f"Google Sheets error {kode}: {e.response.text}")
+        st.stop()
+      time.sleep(2 ** (percobaan + 1))
+
+
+class Lembar:
+  """Worksheet dengan pembacaan ber-cache. Setiap penulisan menghapus cache."""
+
+  TULIS = {"append_row", "append_rows", "update", "update_cell",
+           "delete_rows", "add_cols", "clear"}
+
+  def __init__(self, ws):
+    self._ws = ws
+
+  def get_all_records(self):
+    return baca_sheet(self._ws, self._ws.id, "get_all_records")
+
+  def row_values(self, baris):
+    return baca_sheet(self._ws, self._ws.id, "row_values", baris)
+
+  def __getattr__(self, nama):
+    asli = getattr(self._ws, nama)
+    if nama not in self.TULIS:
+      return asli
+
+    def tulis(*args, **kwargs):
+      try:
+        return asli(*args, **kwargs)
+      finally:
+        baca_sheet.clear()
+
+    return tulis
+
+
+@st.cache_resource(show_spinner=False)
+def lembar_utama():
+  return Lembar(buka_spreadsheet().sheet1)
+
+
+try:
+  spreadsheet = buka_spreadsheet()
+  sheet = lembar_utama()
 except Exception as e:
   st.error(f"Gagal terhubung ke Google Sheets. Detail: {e}")
   st.stop()
@@ -77,7 +131,8 @@ def bersihkan_angka(kolom):
   ).fillna(0.0)
 
 
-def muat_atau_buat_sheet(nama_ws, header_kolom, data_awal=None):
+@st.cache_resource(show_spinner=False)
+def buka_lembar(nama_ws, header_kolom, _data_awal=None):
   try:
     ws = spreadsheet.worksheet(nama_ws)
   except gspread.WorksheetNotFound:
@@ -85,8 +140,13 @@ def muat_atau_buat_sheet(nama_ws, header_kolom, data_awal=None):
         title=nama_ws, rows="200", cols=str(len(header_kolom))
     )
     ws.append_row(header_kolom)
-    if data_awal:
-      ws.append_rows(data_awal, value_input_option="USER_ENTERED")
+    if _data_awal:
+      ws.append_rows(_data_awal, value_input_option="USER_ENTERED")
+  return Lembar(ws)
+
+
+def muat_atau_buat_sheet(nama_ws, header_kolom, data_awal=None):
+  ws = buka_lembar(nama_ws, header_kolom, data_awal)
   records_ws = ws.get_all_records()
   df_ws = (
       pd.DataFrame(records_ws)
